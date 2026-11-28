@@ -14,7 +14,7 @@ CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
 EVENT_NAME = os.getenv("GITHUB_EVENT_NAME", "")
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 WhaleSniperBot/8.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 WhaleSniperBot/9.0"})
 
 TG_BASE      = "https://api.telegram.org/bot"
 OKX_BASE     = "https://www.okx.com"
@@ -23,8 +23,8 @@ BYBIT_BASE   = "https://api.bybit.com"
 BINANCE_BASE = "https://data-api.binance.vision/api/v3"
 
 # ⚙️ الإعدادات
-ANOMALY_THRESHOLD = 3.0     # رفعنا الحساسية لمنع الإغراق (لن يرسل إلا الحركات القوية)
-COOLDOWN_MINUTES = 60       
+ANOMALY_THRESHOLD = 2.5     # حساسية مرتفعة لاصطياد الحيتان فقط
+COOLDOWN_MINUTES = 30       
 CACHE_FILE = "alert_cache.json"
 
 def load_cache():
@@ -54,7 +54,7 @@ def send_telegram(message):
                 time.sleep(retry)
                 session.post(url, json={"chat_id": chat_id, "text": message, "parse_mode": "HTML"}, timeout=15)
         except Exception: pass
-        time.sleep(1.5) # تأخير بسيط بين الرسائل النصية
+        time.sleep(1.5)
 
 def send_telegram_photo(photo_buf, caption, chat_id):
     photo_buf.seek(0)
@@ -66,7 +66,7 @@ def send_telegram_photo(photo_buf, caption, chat_id):
         res_json = res.json()
         if res_json.get("ok"):
             print(f"✅ تم إرسال الصورة إلى: {chat_id}")
-        elif res.status_code == 429: # إذا طلب تيليجرام الانتظار
+        elif res.status_code == 429:
             retry_after = res_json.get("parameters", {}).get("retry_after", 5)
             print(f"⚠️ تجاوز حد تيليجرام. الانتظار {retry_after} ثانية...")
             time.sleep(retry_after)
@@ -74,7 +74,7 @@ def send_telegram_photo(photo_buf, caption, chat_id):
             session.post(url, data=data, files=files, timeout=15)
     except Exception as e: 
         print(f"خطأ في الإرسال: {e}")
-    time.sleep(2) # 🔴 انتظار ثانيتين بين كل صورة وأخرى لحماية القناة
+    time.sleep(2)
 
 def generate_chart_image(exchange, symbol):
     try:
@@ -127,15 +127,23 @@ def generate_chart_image(exchange, symbol):
         return buf
     except Exception: return None
 
-# ================== Binance ==================
+# ================== Binance (المحدث بالمشترين والبائعين) ==================
 def check_binance_single(symbol, vol_24h):
     try:
         res = session.get(f"{BINANCE_BASE}/klines", params={"symbol": symbol, "interval": "5m", "limit": 1}, timeout=8).json()
         if not isinstance(res, list) or len(res) == 0: return None
         current = res[0] 
-        open_p, close_p, quote_vol_5m = float(current[1]), float(current[4]), float(current[7])
+        open_p = float(current[1])
+        close_p = float(current[4])
+        quote_vol_5m = float(current[7]) # إجمالي السيولة بالدولار
+        taker_buy_vol = float(current[10]) # 🔴 حجم مشتريات المشترين بالدولار
+        
         if close_p <= 0: return None
         base_vol = quote_vol_5m / close_p
+        
+        # 🔴 حساب حجم مبيعات البائعين (الإجمالي - المشتريات)
+        taker_sell_vol = quote_vol_5m - taker_buy_vol
+        
         price_change = ((close_p - open_p) / open_p) * 100
         anomaly_percent = (quote_vol_5m / vol_24h) * 100
         clean_sym = symbol.replace("USDT", "")
@@ -144,7 +152,17 @@ def check_binance_single(symbol, vol_24h):
             icon = "🟢" if price_change >= 0 else "🔴"
             activity = "Buying" if price_change >= 0 else "Selling"
             verb = "bought" if price_change >= 0 else "sold"
-            return {"exchange": "Binance", "symbol": symbol, "text": f"{clean_sym}/USDT [Binance]\nBig Whales {activity} Activity {icon}\n{base_vol:,.2f} {clean_sym} have been {verb}\n💰 Price: {format_price(close_p)} USDT ({price_change:+.2f}%)\n📊 Order Size: {quote_vol_5m/1000:,.2f}K USDT ({anomaly_percent:.2f}%)\n⏳ Duration: 5 minutes\n📈 24h Vol: {vol_24h/1000000:,.2f}M USDT"}
+            
+            return {"exchange": "Binance", "symbol": symbol, "text": 
+                f"{clean_sym}/USDT [Binance]\n"
+                f"Big Whales {activity} Activity {icon}\n"
+                f"{base_vol:,.2f} {clean_sym} have been {verb}\n"
+                f"💰 Price: {format_price(close_p)} USDT ({price_change:+.2f}%)\n"
+                f"📊 Order Size: {quote_vol_5m/1000:,.2f}K USDT ({anomaly_percent:.2f}%)\n"
+                f"🛒 Buyers: {taker_buy_vol/1000:,.2f}K USDT\n"
+                f"💼 Sellers: {taker_sell_vol/1000:,.2f}K USDT\n"
+                f"⏳ Duration: 5 minutes\n"
+                f"📈 24h Vol: {vol_24h/1000000:,.2f}M USDT"}
     except Exception: pass
     return None
 
@@ -267,7 +285,7 @@ def scan_all_bybit():
 
 # ================== Main ==================
 def main():
-    print("🐋 بدء صائد الحيتان (نسخة القناة الاحترافية)...")
+    print("🐋 بدء صائد الحيتان الشامل (محدث بالمشترين والبائعين)...")
     cache = load_cache()
     now = datetime.utcnow()
     all_alerts = scan_all_okx() + scan_all_kucoin() + scan_all_bybit() + scan_all_binance()
