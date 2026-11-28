@@ -1,5 +1,6 @@
 import os
 import json
+import time
 from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
@@ -13,7 +14,7 @@ CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
 EVENT_NAME = os.getenv("GITHUB_EVENT_NAME", "")
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 WhaleSniperBot/7.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 WhaleSniperBot/8.0"})
 
 TG_BASE      = "https://api.telegram.org/bot"
 OKX_BASE     = "https://www.okx.com"
@@ -22,7 +23,7 @@ BYBIT_BASE   = "https://api.bybit.com"
 BINANCE_BASE = "https://data-api.binance.vision/api/v3"
 
 # ⚙️ الإعدادات
-ANOMALY_THRESHOLD = 1.5     
+ANOMALY_THRESHOLD = 3.0     # رفعنا الحساسية لمنع الإغراق (لن يرسل إلا الحركات القوية)
 COOLDOWN_MINUTES = 60       
 CACHE_FILE = "alert_cache.json"
 
@@ -46,17 +47,34 @@ def send_telegram(message):
     if not BOT_TOKEN or not CHAT_IDS: return False
     url = f"{TG_BASE}{BOT_TOKEN}/sendMessage"
     for chat_id in CHAT_IDS:
-        try: session.post(url, json={"chat_id": chat_id, "text": message, "parse_mode": "HTML"}, timeout=15)
+        try: 
+            res = session.post(url, json={"chat_id": chat_id, "text": message, "parse_mode": "HTML"}, timeout=15)
+            if res.status_code == 429:
+                retry = res.json().get("parameters", {}).get("retry_after", 5)
+                time.sleep(retry)
+                session.post(url, json={"chat_id": chat_id, "text": message, "parse_mode": "HTML"}, timeout=15)
         except Exception: pass
+        time.sleep(1.5) # تأخير بسيط بين الرسائل النصية
 
 def send_telegram_photo(photo_buf, caption, chat_id):
     photo_buf.seek(0)
     url = f"{TG_BASE}{BOT_TOKEN}/sendPhoto"
     files = {'photo': ('chart.png', photo_buf, 'image/png')}
+    data = {"chat_id": chat_id, "caption": caption, "parse_mode": "HTML"}
     try:
-        if session.post(url, data={"chat_id": chat_id, "caption": caption, "parse_mode": "HTML"}, files=files, timeout=15).json().get("ok"):
+        res = session.post(url, data=data, files=files, timeout=15)
+        res_json = res.json()
+        if res_json.get("ok"):
             print(f"✅ تم إرسال الصورة إلى: {chat_id}")
-    except Exception: pass
+        elif res.status_code == 429: # إذا طلب تيليجرام الانتظار
+            retry_after = res_json.get("parameters", {}).get("retry_after", 5)
+            print(f"⚠️ تجاوز حد تيليجرام. الانتظار {retry_after} ثانية...")
+            time.sleep(retry_after)
+            photo_buf.seek(0)
+            session.post(url, data=data, files=files, timeout=15)
+    except Exception as e: 
+        print(f"خطأ في الإرسال: {e}")
+    time.sleep(2) # 🔴 انتظار ثانيتين بين كل صورة وأخرى لحماية القناة
 
 def generate_chart_image(exchange, symbol):
     try:
@@ -118,7 +136,6 @@ def check_binance_single(symbol, vol_24h):
         open_p, close_p, quote_vol_5m = float(current[1]), float(current[4]), float(current[7])
         if close_p <= 0: return None
         base_vol = quote_vol_5m / close_p
-        
         price_change = ((close_p - open_p) / open_p) * 100
         anomaly_percent = (quote_vol_5m / vol_24h) * 100
         clean_sym = symbol.replace("USDT", "")
@@ -154,7 +171,6 @@ def check_kucoin_single(symbol, vol_24h):
         open_p, close_p, quote_vol_5m = float(current[1]), float(current[2]), float(current[6])
         if close_p <= 0: return None
         base_vol = quote_vol_5m / close_p
-        
         price_change = ((close_p - open_p) / open_p) * 100
         anomaly_percent = (quote_vol_5m / vol_24h) * 100
         clean_sym = symbol.replace("-USDT", "")
@@ -189,7 +205,6 @@ def check_okx_single(symbol, vol_24h):
         open_p, close_p, quote_vol_5m = float(current[1]), float(current[4]), float(current[7])
         if close_p <= 0: return None
         base_vol = quote_vol_5m / close_p
-        
         price_change = ((close_p - open_p) / open_p) * 100
         anomaly_percent = (quote_vol_5m / vol_24h) * 100
         ccy = symbol.split("-")[0]
@@ -225,7 +240,6 @@ def check_bybit_single(symbol, vol_24h):
         open_p, close_p, quote_vol_5m = float(current[1]), float(current[4]), float(current[6])
         if close_p <= 0: return None
         base_vol = quote_vol_5m / close_p
-        
         price_change = ((close_p - open_p) / open_p) * 100
         anomaly_percent = (quote_vol_5m / vol_24h) * 100
         clean_sym = symbol.replace("USDT", "")
