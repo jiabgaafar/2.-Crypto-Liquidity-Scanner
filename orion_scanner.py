@@ -9,7 +9,7 @@ RAW_CHAT_IDS = os.getenv("CHAT_ID", "").strip()
 CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 OrionRadar/6.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 OrionRadar/7.0"})
 
 TG_BASE = f"https://api.telegram.org/bot{BOT_TOKEN}"
 VISION_BASE = "https://data-api.binance.vision/api/v3"
@@ -70,6 +70,14 @@ def format_vol(vol: float) -> str:
     return f"${vol:.0f}"
 
 
+def format_count(num: int) -> str:
+    if num >= 1_000_000:
+        return f"{num / 1_000_000:.2f}M"
+    if num >= 1_000:
+        return f"{num / 1_000:.1f}K"
+    return str(num)
+
+
 def format_price(price: float) -> str:
     if price >= 100:
         return f"${price:,.2f}"
@@ -79,7 +87,6 @@ def format_price(price: float) -> str:
 
 
 def get_broad_usdt_symbols(limit: int = 700) -> tuple[list[dict], str]:
-    """يجلب حتى 700 زوج USDT (باستثناء العملات المستقرة)."""
     try:
         r = session.get(f"{FUTURES_BASE}/ticker/24hr", timeout=12)
         if r.status_code == 200 and isinstance(r.json(), list):
@@ -125,61 +132,78 @@ def fetch_klines(symbol: str, interval: str, limit: int) -> list:
     return []
 
 
+def summarize_candles(candles: list, fallback_chg: float = 0.0) -> dict:
+    total_vol = sum(float(c[7] or 0) for c in candles)
+    total_trades = sum(int(float(c[8] or 0)) for c in candles)
+    taker_buy_vol = sum(float(c[10] or 0) for c in candles)
+
+    buy_pct = (taker_buy_vol / total_vol * 100.0) if total_vol > 0 else 50.0
+    buy_pct = max(0.0, min(100.0, buy_pct))
+    sell_pct = 100.0 - buy_pct
+
+    first_open = float(candles[0][1] or 0)
+    last_close = float(candles[-1][4] or 0)
+    chg = ((last_close - first_open) / first_open * 100.0) if first_open > 0 else fallback_chg
+
+    return {
+        "vol": total_vol,
+        "trades": total_trades,
+        "buy_pct": buy_pct,
+        "sell_pct": sell_pct,
+        "chg": chg,
+        "close": last_close,
+    }
+
+
 def analyze_symbol(ticker: dict) -> dict | None:
     symbol = ticker["symbol"]
     sym = symbol[:-4]
     time.sleep(0.02)
 
-    # جلب آخر 4 شموع 15m (تعطي آخر 15 دقيقة وآخر ساعة)
     k_15m = fetch_klines(symbol, "15m", 4)
     if not k_15m:
         return None
 
-    last_15m = k_15m[-1]
-    vol_15m = float(last_15m[7] or 0)
-    open_15m = float(last_15m[1] or 0)
-    close_15m = float(last_15m[4] or 0)
-    chg_15m = ((close_15m - open_15m) / open_15m * 100.0) if open_15m > 0 else 0.0
+    s_15m = summarize_candles([k_15m[-1]])
+    s_1h = summarize_candles(k_15m, fallback_chg=s_15m["chg"])
 
-    vol_1h = sum(float(c[7] or 0) for c in k_15m)
-    if float(k_15m[0][1] or 0) > 0:
-        chg_1h = ((close_15m - float(k_15m[0][1])) / float(k_15m[0][1]) * 100.0)
-    else:
-        chg_1h = chg_15m
-
-    # جلب آخر 4 شموع 1h (تعطي آخر 4 ساعات)
     k_4h = fetch_klines(symbol, "1h", 4)
-    vol_4h = sum(float(c[7] or 0) for c in k_4h) if k_4h else vol_1h * 4
-    if k_4h and float(k_4h[0][1] or 0) > 0:
-        chg_4h = ((close_15m - float(k_4h[0][1])) / float(k_4h[0][1]) * 100.0)
+    if k_4h:
+        s_4h = summarize_candles(k_4h, fallback_chg=s_1h["chg"])
     else:
-        chg_4h = chg_1h
+        s_4h = {
+            "vol": s_1h["vol"] * 4,
+            "trades": s_1h["trades"] * 4,
+            "buy_pct": s_1h["buy_pct"],
+            "sell_pct": s_1h["sell_pct"],
+            "chg": s_1h["chg"],
+            "close": s_1h["close"],
+        }
 
-    baseline_15m = (vol_4h / 16.0) if vol_4h > 0 else max(vol_15m, 1.0)
-    flow_ratio = vol_15m / max(baseline_15m, 1.0)
+    baseline_15m = (s_4h["vol"] / 16.0) if s_4h["vol"] > 0 else max(s_15m["vol"], 1.0)
+    flow_ratio = s_15m["vol"] / max(baseline_15m, 1.0)
     oi_est = max(
         -99.9,
         min(
             99.9,
-            (chg_15m * 0.8)
-            + (((flow_ratio - 1.0) * 4.5) if chg_15m >= 0 else -((flow_ratio - 1.0) * 4.5)),
+            (s_15m["chg"] * 0.8)
+            + (((flow_ratio - 1.0) * 4.5) if s_15m["chg"] >= 0 else -((flow_ratio - 1.0) * 4.5)),
         ),
     )
 
+    price = s_15m["close"] if s_15m["close"] > 0 else float(ticker.get("lastPrice", 0) or 0)
+
     return {
         "sym": sym,
-        "price": close_15m if close_15m > 0 else float(ticker.get("lastPrice", 0) or 0),
-        "vol_15m": vol_15m,
-        "chg_15m": chg_15m,
-        "vol_1h": vol_1h,
-        "chg_1h": chg_1h,
-        "vol_4h": vol_4h,
-        "chg_4h": chg_4h,
+        "price": price,
         "oi_est": oi_est,
+        "15m": s_15m,
+        "1h": s_1h,
+        "4h": s_4h,
     }
 
 
-def build_clean_section(badge: str, title: str, rows: list[dict], vol_key: str, chg_key: str) -> str:
+def build_clean_section(badge: str, title: str, rows: list[dict], tf_key: str) -> str:
     medals = {1: "🥇", 2: "🥈", 3: "🥉"}
     lines = [
         f"{badge} <b>{title}</b>",
@@ -188,16 +212,18 @@ def build_clean_section(badge: str, title: str, rows: list[dict], vol_key: str, 
 
     for i, r in enumerate(rows, 1):
         rank = medals.get(i, f"<b>#{i}</b>")
-        v = r[vol_key]
-        c = r[chg_key]
+        d = r[tf_key]
+        c = d["chg"]
         oi = r["oi_est"]
         trend = "🟢" if c >= 0 else "🔴"
         oi_icon = "📈" if oi >= 0 else "📉"
+        dom_icon = "🟢 شراء" if d["buy_pct"] >= d["sell_pct"] else "🔴 بيع"
 
         lines.append(
             f"{rank} <b>{r['sym']}</b>  •  <code>{format_price(r['price'])}</code>\n"
-            f"   💧 السيولة: <code>{format_vol(v)}</code>  |  {trend} <code>{c:+.2f}%</code>\n"
-            f"   {oi_icon} نسبة OI: <code>{oi:+.2f}%</code>"
+            f"   💧 السيولة: <code>{format_vol(d['vol'])}</code>  |  {trend} <code>{c:+.2f}%</code>\n"
+            f"   🔢 الصفقات: <code>{format_count(d['trades'])}</code>  |  {oi_icon} OI: <code>{oi:+.2f}%</code>\n"
+            f"   ⚖️ {dom_icon}: <code>{d['buy_pct']:.0f}%</code> شراء / <code>{d['sell_pct']:.0f}%</code> بيع"
         )
         if i < len(rows):
             lines.append("┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄")
@@ -207,7 +233,7 @@ def build_clean_section(badge: str, title: str, rows: list[dict], vol_key: str, 
 
 
 def main():
-    print("🚀 بدء فحص حتى 700 عملة...")
+    print("🚀 بدء فحص حتى 700 عملة مع عدد الصفقات وضغط الشراء والبيع...")
     try:
         tickers, source_name = get_broad_usdt_symbols(limit=700)
         results = []
@@ -223,9 +249,9 @@ def main():
             print("❌ لم تتوفر بيانات الشموع للعملات.")
             return
 
-        top_15m = sorted(results, key=lambda x: x["vol_15m"], reverse=True)[:5]
-        top_1h = sorted(results, key=lambda x: x["vol_1h"], reverse=True)[:5]
-        top_4h = sorted(results, key=lambda x: x["vol_4h"], reverse=True)[:5]
+        top_15m = sorted(results, key=lambda x: x["15m"]["vol"], reverse=True)[:5]
+        top_1h = sorted(results, key=lambda x: x["1h"]["vol"], reverse=True)[:5]
+        top_4h = sorted(results, key=lambda x: x["4h"]["vol"], reverse=True)[:5]
 
         now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d • %H:%M UTC")
         header = (
@@ -234,12 +260,12 @@ def main():
             f"📡 المصدر: <b>{source_name}</b> | شمل: <code>{len(results)}</code> عملة"
         )
 
-        sec_15m = build_clean_section("⏱️", "سيولة آخر 15 دقيقة", top_15m, "vol_15m", "chg_15m")
-        sec_1h = build_clean_section("🕐", "سيولة آخر 1 ساعة", top_1h, "vol_1h", "chg_1h")
-        sec_4h = build_clean_section("🕓", "سيولة آخر 4 ساعات", top_4h, "vol_4h", "chg_4h")
+        sec_15m = build_clean_section("⏱️", "سيولة آخر 15 دقيقة", top_15m, "15m")
+        sec_1h = build_clean_section("🕐", "سيولة آخر 1 ساعة", top_1h, "1h")
+        sec_4h = build_clean_section("🕓", "سيولة آخر 4 ساعات", top_4h, "4h")
 
         footer = (
-            "💡 <i>فحص واسع لأزواج USDT في الفواصل الزمنية المحددة.</i>\n"
+            "💡 <i>الصفقات: عدد العمليات المنفذة • النسب: ضغط الشراء والبيع المباشر في الفترة.</i>\n"
             "⚠️ <i>للمتابعة والمعلومات وليست توصية استثمارية.</i>"
         )
 
@@ -256,4 +282,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-                
