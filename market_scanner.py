@@ -14,7 +14,7 @@ CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
 EVENT_NAME = os.getenv("GITHUB_EVENT_NAME", "")
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 WhaleSniperBot/9.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 WhaleSniperBot/10.0"})
 
 TG_BASE      = "https://api.telegram.org/bot"
 OKX_BASE     = "https://www.okx.com"
@@ -22,9 +22,12 @@ KUCOIN_BASE  = "https://api.kucoin.com"
 BYBIT_BASE   = "https://api.bybit.com"
 BINANCE_BASE = "https://data-api.binance.vision/api/v3"
 
-# ⚙️ الإعدادات
-ANOMALY_THRESHOLD = 2.5     # حساسية مرتفعة لاصطياد الحيتان فقط
-COOLDOWN_MINUTES = 30       
+# ⚙️ الإعدادات (تمت إضافة فلاتر دقيقة)
+ANOMALY_THRESHOLD = 2.5       # نسبة الشذوذ (2.5% من حجم اليوم)
+COOLDOWN_MINUTES = 30         # وقت الانتظار قبل تكرار نفس العملة
+MIN_24H_VOLUME = 500000       # الحد الأدنى لحجم تداول العملة في 24 ساعة (500 ألف دولار)
+MIN_5M_VOLUME = 20000         # الحد الأدنى لسيولة 5 دقائق (20 ألف دولار)
+MAX_PRICE_CHANGE = 15.0       # تجاهل الحركات الوهمية فوق 15% في 5 دقائق
 CACHE_FILE = "alert_cache.json"
 
 def load_cache():
@@ -127,7 +130,7 @@ def generate_chart_image(exchange, symbol):
         return buf
     except Exception: return None
 
-# ================== Binance (المحدث بالمشترين والبائعين) ==================
+# ================== Binance ==================
 def check_binance_single(symbol, vol_24h):
     try:
         res = session.get(f"{BINANCE_BASE}/klines", params={"symbol": symbol, "interval": "5m", "limit": 1}, timeout=8).json()
@@ -135,18 +138,19 @@ def check_binance_single(symbol, vol_24h):
         current = res[0] 
         open_p = float(current[1])
         close_p = float(current[4])
-        quote_vol_5m = float(current[7]) # إجمالي السيولة بالدولار
-        taker_buy_vol = float(current[10]) # 🔴 حجم مشتريات المشترين بالدولار
+        quote_vol_5m = float(current[7]) 
+        taker_buy_vol = float(current[10]) 
         
-        if close_p <= 0: return None
+        if close_p <= 0 or vol_24h <= 0 or quote_vol_5m < MIN_5M_VOLUME: return None
+        
         base_vol = quote_vol_5m / close_p
-        
-        # 🔴 حساب حجم مبيعات البائعين (الإجمالي - المشتريات)
         taker_sell_vol = quote_vol_5m - taker_buy_vol
-        
         price_change = ((close_p - open_p) / open_p) * 100
         anomaly_percent = (quote_vol_5m / vol_24h) * 100
         clean_sym = symbol.replace("USDT", "")
+
+        # تجاهل التحركات الوهمية الكبيرة جداً (أكثر من 15%)
+        if abs(price_change) > MAX_PRICE_CHANGE: return None
 
         if anomaly_percent >= ANOMALY_THRESHOLD:
             icon = "🟢" if price_change >= 0 else "🔴"
@@ -163,7 +167,8 @@ def check_binance_single(symbol, vol_24h):
                 f"💼 Sellers: {taker_sell_vol/1000:,.2f}K USDT\n"
                 f"⏳ Duration: 5 minutes\n"
                 f"📈 24h Vol: {vol_24h/1000000:,.2f}M USDT"}
-    except Exception: pass
+    except Exception as e: 
+        print(f"Error Binance {symbol}: {e}")
     return None
 
 def scan_all_binance():
@@ -171,8 +176,11 @@ def scan_all_binance():
     try:
         res = session.get(f"{BINANCE_BASE}/ticker/24hr", timeout=12).json()
         if not isinstance(res, list): return alerts
-        tickers = {item['symbol']: float(item['quoteVolume']) for item in res if item['symbol'].endswith('USDT') and float(item['quoteVolume']) > 100000}
-    except Exception: return alerts
+        tickers = {item['symbol']: float(item['quoteVolume']) for item in res if item['symbol'].endswith('USDT') and float(item['quoteVolume']) > MIN_24H_VOLUME}
+    except Exception as e: 
+        print(f"Error fetching Binance tickers: {e}")
+        return alerts
+        
     with ThreadPoolExecutor(max_workers=20) as executor:
         futures = {executor.submit(check_binance_single, sym, vol): sym for sym, vol in tickers.items()}
         for future in as_completed(futures):
@@ -187,11 +195,14 @@ def check_kucoin_single(symbol, vol_24h):
         if not isinstance(candles, list) or len(candles) == 0: return None
         current = candles[0]
         open_p, close_p, quote_vol_5m = float(current[1]), float(current[2]), float(current[6])
-        if close_p <= 0: return None
+        if close_p <= 0 or vol_24h <= 0 or quote_vol_5m < MIN_5M_VOLUME: return None
+        
         base_vol = quote_vol_5m / close_p
         price_change = ((close_p - open_p) / open_p) * 100
         anomaly_percent = (quote_vol_5m / vol_24h) * 100
         clean_sym = symbol.replace("-USDT", "")
+
+        if abs(price_change) > MAX_PRICE_CHANGE: return None
 
         if anomaly_percent >= ANOMALY_THRESHOLD:
             icon = "🟢" if price_change >= 0 else "🔴"
@@ -205,7 +216,7 @@ def scan_all_kucoin():
     alerts = []
     try:
         res = session.get(f"{KUCOIN_BASE}/api/v1/market/allTickers", timeout=12).json()
-        tickers = {item['symbol']: float(item['volValue']) for item in res.get("data", {}).get("ticker", []) if item['symbol'].endswith('-USDT') and float(item['volValue']) > 100000}
+        tickers = {item['symbol']: float(item['volValue']) for item in res.get("data", {}).get("ticker", []) if item['symbol'].endswith('-USDT') and float(item['volValue']) > MIN_24H_VOLUME}
     except Exception: return alerts
     with ThreadPoolExecutor(max_workers=20) as executor:
         futures = {executor.submit(check_kucoin_single, sym, vol): sym for sym, vol in tickers.items()}
@@ -221,11 +232,14 @@ def check_okx_single(symbol, vol_24h):
         if not isinstance(candles, list) or len(candles) == 0: return None
         current = candles[0]
         open_p, close_p, quote_vol_5m = float(current[1]), float(current[4]), float(current[7])
-        if close_p <= 0: return None
+        if close_p <= 0 or vol_24h <= 0 or quote_vol_5m < MIN_5M_VOLUME: return None
+        
         base_vol = quote_vol_5m / close_p
         price_change = ((close_p - open_p) / open_p) * 100
         anomaly_percent = (quote_vol_5m / vol_24h) * 100
         ccy = symbol.split("-")[0]
+
+        if abs(price_change) > MAX_PRICE_CHANGE: return None
 
         if anomaly_percent >= ANOMALY_THRESHOLD:
             icon = "🟢" if price_change >= 0 else "🔴"
@@ -239,7 +253,7 @@ def scan_all_okx():
     alerts = []
     try:
         res = session.get(f"{OKX_BASE}/api/v5/market/tickers", params={"instType": "SWAP"}, timeout=12).json()
-        tickers = {item.get("instId"): float(item.get("volCcy24h", 0)) * float(item.get("last", 0)) for item in res.get("data", []) if item.get("instId").endswith("-USDT-SWAP") and float(item.get("volCcy24h", 0)) * float(item.get("last", 0)) > 100000}
+        tickers = {item.get("instId"): float(item.get("volCcy24h", 0)) * float(item.get("last", 0)) for item in res.get("data", []) if item.get("instId").endswith("-USDT-SWAP") and float(item.get("volCcy24h", 0)) * float(item.get("last", 0)) > MIN_24H_VOLUME}
     except Exception: return alerts
     with ThreadPoolExecutor(max_workers=20) as executor:
         futures = {executor.submit(check_okx_single, sym, vol): sym for sym, vol in tickers.items()}
@@ -256,11 +270,14 @@ def check_bybit_single(symbol, vol_24h):
         if len(data) == 0: return None
         current = data[0] 
         open_p, close_p, quote_vol_5m = float(current[1]), float(current[4]), float(current[6])
-        if close_p <= 0: return None
+        if close_p <= 0 or vol_24h <= 0 or quote_vol_5m < MIN_5M_VOLUME: return None
+        
         base_vol = quote_vol_5m / close_p
         price_change = ((close_p - open_p) / open_p) * 100
         anomaly_percent = (quote_vol_5m / vol_24h) * 100
         clean_sym = symbol.replace("USDT", "")
+
+        if abs(price_change) > MAX_PRICE_CHANGE: return None
 
         if anomaly_percent >= ANOMALY_THRESHOLD:
             icon = "🟢" if price_change >= 0 else "🔴"
@@ -275,7 +292,7 @@ def scan_all_bybit():
     try:
         response = session.get(f"{BYBIT_BASE}/v5/market/tickers", params={"category": "linear"}, timeout=12)
         if response.status_code != 200: return alerts
-        tickers = {item.get("symbol"): float(item.get("turnover24h", 0)) for item in response.json().get("result", {}).get("list", []) if item.get("symbol").endswith("USDT") and float(item.get("turnover24h", 0)) > 100000}
+        tickers = {item.get("symbol"): float(item.get("turnover24h", 0)) for item in response.json().get("result", {}).get("list", []) if item.get("symbol").endswith("USDT") and float(item.get("turnover24h", 0)) > MIN_24H_VOLUME}
     except Exception: return alerts
     with ThreadPoolExecutor(max_workers=10) as executor:
         futures = {executor.submit(check_bybit_single, sym, vol): sym for sym, vol in tickers.items()}
@@ -285,7 +302,7 @@ def scan_all_bybit():
 
 # ================== Main ==================
 def main():
-    print("🐋 بدء صائد الحيتان الشامل (محدث بالمشترين والبائعين)...")
+    print("🐋 بدء صائد الحيتان (نسخة الدقة العالية)...")
     cache = load_cache()
     now = datetime.utcnow()
     all_alerts = scan_all_okx() + scan_all_kucoin() + scan_all_bybit() + scan_all_binance()
