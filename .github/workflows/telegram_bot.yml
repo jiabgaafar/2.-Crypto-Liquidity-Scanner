@@ -1,21 +1,29 @@
-name: CryptoSignalScanfutures
+name: Crypto Scanner Bot
 
 on:
+  workflow_dispatch: # يسمح بالتشغيل اليدوي
   schedule:
-    - cron: "*/15 * * * *"
-  workflow_dispatch:
+    - cron: '*/30 * * * *' # يعمل تلقائياً كل 30 دقيقة (عدله كما تحب)
 
 jobs:
-  run:
+  run-bot:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
-      - run: pip install requests
-      - name: Run Bot
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install requests
+
+      - name: Run Bot Script
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          # إذا كان لديك بروكسي، أضفه في إعدادات GitHub (اختياري)
+          HTTP_PROXY: ${{ secrets.HTTP_PROXY }} 
         run: python CryptoSignalScanfutures.py
