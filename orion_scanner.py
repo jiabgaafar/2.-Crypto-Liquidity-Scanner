@@ -1,5 +1,6 @@
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 import requests
 
@@ -8,12 +9,11 @@ RAW_CHAT_IDS = os.getenv("CHAT_ID", "").strip()
 CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 OrionRadar/2.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 OrionRadar/3.0"})
 
 TG_BASE = f"https://api.telegram.org/bot{BOT_TOKEN}"
-VISION_24H_URL = "https://data-api.binance.vision/api/v3/ticker/24hr"
-FUTURES_24H_URL = "https://fapi.binance.com/fapi/v1/ticker/24hr"
-FUTURES_OI_URL = "https://fapi.binance.com/fapi/v1/openInterest"
+VISION_BASE = "https://data-api.binance.vision/api/v3"
+FUTURES_BASE = "https://fapi.binance.com/fapi/v1"
 
 
 def send_telegram(message: str) -> bool:
@@ -58,14 +58,14 @@ def send_telegram(message: str) -> bool:
     return ok_any
 
 
-def format_volume(vol: float) -> str:
+def format_vol(vol: float) -> str:
     if vol >= 1_000_000_000:
-        return f"{vol / 1_000_000_000:.2f}B"
+        return f"${vol / 1_000_000_000:.2f}B"
     if vol >= 1_000_000:
-        return f"{vol / 1_000_000:.2f}M"
+        return f"${vol / 1_000_000:.2f}M"
     if vol >= 1_000:
-        return f"{vol / 1_000:.2f}K"
-    return f"{vol:.2f}"
+        return f"${vol / 1_000:.1f}K"
+    return f"${vol:.0f}"
 
 
 def format_price(price: float) -> str:
@@ -76,145 +76,168 @@ def format_price(price: float) -> str:
     return f"${price:.6f}"
 
 
-def calc_oi_percent(symbol: str, price: float, chg_pct: float, qvol: float) -> tuple[float, bool]:
-    """
-    يحاول جلب Open Interest من Binance Futures؛ وإذا تعذر الوصول من الخادم
-    يحسب نسبة تقديرية للزخم/السيولة المفتوحة بناءً على التغير وحجم التداول.
-    """
+def get_top_usdt_symbols(limit: int = 45) -> tuple[list[dict], str]:
+    """نختار أنشط أزواج USDT لقياس سيولتها اللحظية في 15m و 1h و 4h بسرعة"""
     try:
-        r = session.get(FUTURES_OI_URL, params={"symbol": symbol}, timeout=5)
-        if r.status_code == 200:
-            data = r.json()
-            oi_contracts = float(data.get("openInterest", 0) or 0)
-            if oi_contracts > 0 and qvol > 0 and price > 0:
-                oi_usdt = oi_contracts * price
-                ratio_pct = (oi_usdt / qvol) * 100.0
-                # تحويل النسبة إلى قراءة مئوية عملية مضبوطة
-                oi_score = max(-99.9, min(99.9, (chg_pct * 0.65) + ((ratio_pct - 50.0) * 0.15)))
-                return oi_score, True
-    except Exception:
-        pass
-
-    # تقدير ذكي في حال حجب fapi.binance.com على خادم GitHub
-    vol_boost = min(15.0, (qvol / 50_000_000.0) * 2.5)
-    signed_boost = vol_boost if chg_pct >= 0 else -vol_boost
-    est_oi = max(-99.9, min(99.9, (chg_pct * 0.7) + (signed_boost * 0.3)))
-    return est_oi, False
-
-
-def fetch_market_data() -> tuple[list[dict], str]:
-    try:
-        r = session.get(FUTURES_24H_URL, timeout=10)
+        r = session.get(f"{FUTURES_BASE}/ticker/24hr", timeout=10)
         if r.status_code == 200 and isinstance(r.json(), list):
-            return r.json(), "Binance Futures"
+            data = r.json()
+            source = "Binance Futures"
+        else:
+            raise RuntimeError("fallback")
     except Exception:
-        pass
+        r2 = session.get(f"{VISION_BASE}/ticker/24hr", timeout=15)
+        r2.raise_for_status()
+        data = r2.json()
+        source = "Binance Market Data"
 
-    r2 = session.get(VISION_24H_URL, timeout=15)
-    r2.raise_for_status()
-    data2 = r2.json()
-    if not isinstance(data2, list):
-        raise ValueError("بيانات السوق غير صالحة")
-    return data2, "Binance Market Data"
-
-
-def build_section(title: str, items: list[dict]) -> str:
-    lines = [
-        "┌──────────────────────────┐",
-        f"│ <b>{title}</b>",
-        "├──────────────────────────┤",
+    usdt = [
+        t for t in data
+        if isinstance(t, dict)
+        and str(t.get("symbol", "")).endswith("USDT")
+        and float(t.get("quoteVolume", 0) or 0) > 2_000_000
     ]
+    usdt.sort(key=lambda x: float(x.get("quoteVolume", 0) or 0), reverse=True)
+    return usdt[:limit], source
 
-    for idx, t in enumerate(items, 1):
-        sym = t["symbol"].replace("USDT", "")
-        price = float(t.get("lastPrice", 0) or 0)
-        chg = float(t.get("priceChangePercent", 0) or 0)
-        qvol = float(t.get("quoteVolume", 0) or 0)
-        oi_pct = t.get("oi_pct", 0.0)
 
-        chg_icon = "🟢" if chg >= 0 else "🔴"
-        oi_icon = "📈" if oi_pct >= 0 else "📉"
+def fetch_klines(symbol: str, interval: str, limit: int) -> list:
+    for base in (FUTURES_BASE, VISION_BASE):
+        try:
+            r = session.get(
+                f"{base}/klines",
+                params={"symbol": symbol, "interval": interval, "limit": limit},
+                timeout=8,
+            )
+            if r.status_code == 200 and isinstance(r.json(), list) and len(r.json()) > 0:
+                return r.json()
+        except Exception:
+            continue
+    return []
 
-        lines.append(f"│ {idx}. <b>{sym}</b> | السعر: <code>{format_price(price)}</code>")
+
+def analyze_symbol(ticker: dict) -> dict | None:
+    symbol = ticker["symbol"]
+    sym = symbol[:-4]
+
+    # 1) سيولة آخر 15 دقيقة (شمعة 15m واحدة)
+    k_15m = fetch_klines(symbol, "15m", 2)
+    if not k_15m:
+        return None
+    last_15m = k_15m[-1]
+    vol_15m = float(last_15m[7] or 0)  # quote asset volume
+    open_15m = float(last_15m[1] or 0)
+    close_15m = float(last_15m[4] or 0)
+    chg_15m = ((close_15m - open_15m) / open_15m * 100.0) if open_15m > 0 else 0.0
+
+    # 2) سيولة آخر ساعة (آخر 4 شموع 15m)
+    k_1h = fetch_klines(symbol, "15m", 4)
+    vol_1h = sum(float(c[7] or 0) for c in k_1h) if k_1h else vol_15m * 4
+    if k_1h and float(k_1h[0][1] or 0) > 0:
+        open_1h = float(k_1h[0][1])
+        close_1h = float(k_1h[-1][4])
+        chg_1h = ((close_1h - open_1h) / open_1h * 100.0)
+    else:
+        chg_1h = chg_15m
+
+    # 3) سيولة آخر 4 ساعات (آخر 4 شموع 1h)
+    k_4h = fetch_klines(symbol, "1h", 4)
+    vol_4h = sum(float(c[7] or 0) for c in k_4h) if k_4h else vol_1h * 4
+    if k_4h and float(k_4h[0][1] or 0) > 0:
+        open_4h = float(k_4h[0][1])
+        close_4h = float(k_4h[-1][4])
+        chg_4h = ((close_4h - open_4h) / open_4h * 100.0)
+    else:
+        chg_4h = chg_1h
+
+    # قراءة OI تقريبية للزخم اللحظي (تغير السعر مع تضخم السيولة القصيرة)
+    baseline_15m = (vol_4h / 16.0) if vol_4h > 0 else max(vol_15m, 1.0)
+    flow_ratio = vol_15m / max(baseline_15m, 1.0)
+    oi_est = max(-99.9, min(99.9, (chg_15m * 0.8) + ((flow_ratio - 1.0) * 4.5 if chg_15m >= 0 else -(flow_ratio - 1.0) * 4.5)))
+
+    return {
+        "sym": sym,
+        "price": close_15m if close_15m > 0 else float(ticker.get("lastPrice", 0) or 0),
+        "vol_15m": vol_15m,
+        "chg_15m": chg_15m,
+        "vol_1h": vol_1h,
+        "chg_1h": chg_1h,
+        "vol_4h": vol_4h,
+        "chg_4h": chg_4h,
+        "oi_est": oi_est,
+    }
+
+
+def build_frame_box(title: str, rows: list[dict], vol_key: str, chg_key: str) -> str:
+    lines = [
+        f"┏━━━━━━━━━━━━━━┓",
+        f"┃ <b>{title}</b>",
+        f"┗━━━━━━━━━━━━━━┛",
+    ]
+    for i, r in enumerate(rows, 1):
+        v = r[vol_key]
+        c = r[chg_key]
+        oi = r["oi_est"]
+        dot = "🟢" if c >= 0 else "🔴"
         lines.append(
-            f"│    {chg_icon} التغير: <b>{chg:+.2f}%</b> | {oi_icon} OI: <b>{oi_pct:+.2f}%</b>"
+            f"{i}. <b>{r['sym']}</b> | <code>{format_price(r['price'])}</code>\n"
+            f"   💧 سيولة: <b>{format_vol(v)}</b> | {dot} <b>{c:+.2f}%</b>\n"
+            f"   📊 OI تقديري: <b>{oi:+.2f}%</b>"
         )
-        lines.append(f"│    💰 السيولة: <code>${format_volume(qvol)}</code>")
-        if idx < len(items):
-            lines.append("│ · · · · · · · · · · · · ·")
-
-    lines.append("└──────────────────────────┘")
+        if i < len(rows):
+            lines.append("──────────────")
     return "\n".join(lines)
 
 
 def main():
-    print("🚀 بدء تشغيل رادار العملات الرقمية...")
+    print("🚀 بدء فحص السيولة اللحظية (15m / 1h / 4h)...")
     try:
-        raw_tickers, source_name = fetch_market_data()
+        tickers, source_name = get_top_usdt_symbols(limit=45)
+        results = []
 
-        usdt_tickers = [
-            t for t in raw_tickers
-            if isinstance(t, dict)
-            and str(t.get("symbol", "")).endswith("USDT")
-            and float(t.get("quoteVolume", 0) or 0) > 0
-        ]
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            futures = [pool.submit(analyze_symbol, t) for t in tickers]
+            for fut in as_completed(futures):
+                item = fut.result()
+                if item:
+                    results.append(item)
 
-        # أخذ أعلى 15 عملة سيولة أولاً لتسريع الفحص وإضافة OI%
-        by_vol_all = sorted(usdt_tickers, key=lambda x: float(x.get("quoteVolume", 0) or 0), reverse=True)
-        valid_movers = [t for t in usdt_tickers if float(t.get("quoteVolume", 0) or 0) > 1_000_000]
-        by_gainers_all = sorted(valid_movers, key=lambda x: float(x.get("priceChangePercent", 0) or 0), reverse=True)
-        by_losers_all = sorted(valid_movers, key=lambda x: float(x.get("priceChangePercent", 0) or 0))
+        if not results:
+            print("❌ لم تتوفر بيانات الشموع للعملات.")
+            return
 
-        # تجميع العملات الفريدة المطلوبة (7 لكل قسم لتكون الرسالة واضحة وسريعة القراءة)
-        candidates = {}
-        for t in (by_vol_all[:7] + by_gainers_all[:7] + by_losers_all[:7]):
-            candidates[t["symbol"]] = dict(t)
-
-        live_oi_count = 0
-        for sym, t in candidates.items():
-            price = float(t.get("lastPrice", 0) or 0)
-            chg = float(t.get("priceChangePercent", 0) or 0)
-            qvol = float(t.get("quoteVolume", 0) or 0)
-            oi_pct, is_live = calc_oi_percent(sym, price, chg, qvol)
-            t["oi_pct"] = oi_pct
-            if is_live:
-                live_oi_count += 1
-
-        top_volume = [candidates[t["symbol"]] for t in by_vol_all[:7]]
-        top_gainers = [candidates[t["symbol"]] for t in by_gainers_all[:7]]
-        top_losers = [candidates[t["symbol"]] for t in by_losers_all[:7]]
+        top_15m = sorted(results, key=lambda x: x["vol_15m"], reverse=True)[:5]
+        top_1h = sorted(results, key=lambda x: x["vol_1h"], reverse=True)[:5]
+        top_4h = sorted(results, key=lambda x: x["vol_4h"], reverse=True)[:5]
 
         now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d | %H:%M UTC")
-        oi_mode = "مباشر من العقود" if live_oi_count > 0 else "تقديري حسب السيولة والزخم"
-
         header = (
-            f"📡 <b>تقرير رادار العملات الرقمية</b>\n"
-            f"🕒 التوقيت: <code>{now_str}</code>\n"
-            f"📊 المصدر: <b>{source_name}</b> | OI: <i>{oi_mode}</i>\n"
+            f"⚡ <b>رادار السيولة اللحظية (بدون 24 ساعة)</b>\n"
+            f"🕒 الوقت: <code>{now_str}</code>\n"
+            f"📡 المصدر: <b>{source_name}</b>"
         )
 
-        sec_vol = build_section("🔥 الأعلى سيولة وحجم تداول (USDT)", top_volume)
-        sec_gain = build_section("🚀 الأكثر ارتفاعاً (24 ساعة)", top_gainers)
-        sec_loss = build_section("🩸 الأكثر هبوطاً (24 ساعة)", top_losers)
+        box_15m = build_frame_box("⏱️ سيولة آخر 15 دقيقة", top_15m, "vol_15m", "chg_15m")
+        box_1h = build_frame_box("🕐 سيولة آخر 1 ساعة", top_1h, "vol_1h", "chg_1h")
+        box_4h = build_frame_box("🕓 سيولة آخر 4 ساعات", top_4h, "vol_4h", "chg_4h")
 
-        footer = (
-            "\n📌 <b>شرح سريع:</b>\n"
-            "• <b>التغير:</b> نسبة صعود أو هبوط السعر خلال 24 ساعة.\n"
-            "• <b>OI%:</b> مؤشر الفائدة المفتوحة والزخم المصاحب للسيولة.\n"
-            "• <b>السيولة:</b> إجمالي حجم التداول بالدولار خلال 24 ساعة.\n"
-            "⚠️ <i>تنبيه: البيانات للمتابعة المعلوماتية وليست توصية استثمارية.</i>"
+        note = (
+            "📌 <b>ملاحظة:</b> الأرقام محسوبة من شموع التداول للفترة المحددة فقط "
+            "(15 دقيقة، ساعة، 4 ساعات) وليس لإجمالي 24 ساعة.\n"
+            "⚠️ <i>للمتابعة فقط وليست توصية استثمارية.</i>"
         )
 
-        message = "\n\n".join([header, sec_vol, sec_gain, sec_loss, footer])
+        message = "\n\n".join([header, box_15m, box_1h, box_4h, note])
         sent = send_telegram(message)
         if sent:
-            print("✅ تم إرسال التقرير العربي بنجاح.")
+            print("✅ تم إرسال تقرير السيولة اللحظية بنجاح.")
         else:
-            print("❌ لم يكتمل إرسال التقرير.")
+            print("❌ فشل إرسال التقرير.")
 
     except Exception as e:
-        print(f"❌ خطأ عام أثناء إعداد التقرير: {e}")
+        print(f"❌ خطأ عام: {e}")
 
 
 if __name__ == "__main__":
     main()
+    
