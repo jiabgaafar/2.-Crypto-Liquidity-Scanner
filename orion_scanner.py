@@ -14,15 +14,31 @@ TG_BASE = f"https://api.telegram.org/bot{BOT_TOKEN}"
 BINANCE_BASE = "https://data-api.binance.vision/api/v3"
 
 def send_telegram(message):
-    if not BOT_TOKEN or not CHAT_IDS: return False
+    if not BOT_TOKEN or not CHAT_IDS: 
+        print("⚠️ تحذير: لم يتم العثور على BOT_TOKEN أو CHAT_ID")
+        return False
+        
     url = f"{TG_BASE}/sendMessage"
     for chat_id in CHAT_IDS:
         try:
             res = session.post(url, json={"chat_id": chat_id, "text": message, "parse_mode": "HTML"}, timeout=15)
+            res_json = res.json()
+            
+            if res_json.get("ok"):
+                print(f"✅ تم الإرسال بنجاح إلى: {chat_id}")
+            else:
+                print(f"❌ فشل الإرسال إلى {chat_id}: {res_json.get('description')}")
+            
+            # معالجة الحظر المؤقت من تيليجرام
             if res.status_code == 429:
-                time.sleep(5)
+                retry_after = res_json.get("parameters", {}).get("retry_after", 5)
+                print(f"⚠️ تجاوز حد تيليجرام. الانتظار {retry_after} ثانية...")
+                time.sleep(retry_after)
                 session.post(url, json={"chat_id": chat_id, "text": message, "parse_mode": "HTML"}, timeout=15)
-        except Exception: pass
+                
+        except Exception as e: 
+            print(f"❌ خطأ في الاتصال لـ {chat_id}: {e}")
+        
         time.sleep(1) # تأخير بسيط بين الرسائل
 
 def format_volume(vol):
@@ -34,24 +50,16 @@ def format_volume(vol):
 def main():
     print("🚀 بدء بوت Orion Radar...")
     try:
-        # جلب جميع بيانات التداول لمرة واحدة
         res = session.get(f"{BINANCE_BASE}/ticker/24hr", timeout=15).json()
         if not isinstance(res, list):
             print("❌ فشل في جلب البيانات من Binance")
             return
 
-        # تصفية العملات مقابل USDT فقط
         usdt_tickers = [t for t in res if t['symbol'].endswith('USDT')]
-
-        # 1. أعلى العملات من حيث الحجم (High Volume)
         top_volume = sorted(usdt_tickers, key=lambda x: float(x['quoteVolume']), reverse=True)[:10]
-
-        # 2. أكبر الرابحين (Top Gainers)
-        # نستبعد العملات ذات السيولة الضعيفة جداً (أقل من 1 مليون دولار) لتجنب التلاعب
+        
         valid_tickers = [t for t in usdt_tickers if float(t['quoteVolume']) > 1_000_000]
         top_gainers = sorted(valid_tickers, key=lambda x: float(x['priceChangePercent']), reverse=True)[:10]
-
-        # 3. أكبر الخاسرين (Top Losers)
         top_losers = sorted(valid_tickers, key=lambda x: float(x['priceChangePercent']))[:10]
 
         now_str = datetime.utcnow().strftime("%H:%M UTC")
@@ -80,7 +88,7 @@ def main():
         print("✅ تم إرسال تقرير Orion بنجاح.")
 
     except Exception as e:
-        print(f"❌ خطأ: {e}")
+        print(f"❌ خطأ عام: {e}")
 
 if __name__ == "__main__":
     main()
