@@ -7,38 +7,44 @@ from concurrent.futures import ThreadPoolExecutor
 BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 
-# إعدادات البروكسي (اختياري) - لحل مشكلة الحظر الجغرافي 451
-# يمكنك إضافة HTTP_PROXY في إعدادات GitHub Secrets
+# إعدادات البروكسي (اختياري) - إذا وضعته في إعدادات GitHub سيعمل تلقائياً
 PROXY_URL = os.environ.get("HTTP_PROXY", "").strip()
 PROXIES = {"http": PROXY_URL, "https": PROXY_URL} if PROXY_URL else None
 
-# عنوان API الخاص بـ Binance
-BINANCE_FAPI = "https://fapi.binance.com"
+# 🌟 قائمة عناوين Binance البديلة لتجاوز الحظر الجغرافي (Geo-blocking 451)
+BINANCE_ENDPOINTS = [
+    "https://fapi.binance.com",
+    "https://fapi1.binance.com",
+    "https://fapi2.binance.com",
+    "https://fapi3.binance.com",
+    "https://fapi4.binance.com"
+]
+
+def make_binance_request(path: str, params: dict = None):
+    """دالة ذكية تجرب عناوين Binance حتى ينجح أحدها"""
+    for base_url in BINANCE_ENDPOINTS:
+        try:
+            url = f"{base_url}{path}"
+            r = requests.get(url, params=params, proxies=PROXIES, timeout=10)
+            
+            # إذا كان الخطأ 451 (محظور)، جرب العنوان التالي
+            if r.status_code == 451:
+                continue
+                
+            r.raise_for_status()
+            return r.json()
+        except requests.exceptions.RequestException:
+            continue # جرب العنوان التالي في حال فشل الاتصال
+            
+    raise RuntimeError("❌ فشلت جميع محاولات الاتصال بـ Binance. الخوادم محظورة (451) أو هناك مشكلة في الشبكة.")
 
 def get_24h_tickers():
-    try:
-        r = requests.get(f"{BINANCE_FAPI}/fapi/v1/ticker/24hr", timeout=20, proxies=PROXIES)
-        r.raise_for_status()
-        return r.json()
-    except requests.exceptions.HTTPError as e:
-        if e.response.status_code == 451:
-            print("\n❌ خطأ 451: Binance تحظر عنوان IP الخاص بخادم GitHub (أمريكا).")
-            print("💡 الحل: يجب استخدام بروكسي (Proxy) أو تشغيل الكود على خادم (VPS) في منطقة مسموحة.")
-            print("💡 لاستخدام بروكسي: أضف متغيراً في GitHub Secrets باسم HTTP_PROXY وضع فيه رابط البروكسي.")
-            sys.exit(1)
-        else:
-            raise e
+    return make_binance_request("/fapi/v1/ticker/24hr")
 
 def get_open_interest(symbol: str) -> float:
     try:
-        r = requests.get(
-            f"{BINANCE_FAPI}/fapi/v1/openInterest",
-            params={"symbol": symbol},
-            timeout=10,
-            proxies=PROXIES
-        )
-        r.raise_for_status()
-        return float(r.json().get("openInterest", 0.0))
+        data = make_binance_request("/fapi/v1/openInterest", params={"symbol": symbol})
+        return float(data.get("openInterest", 0.0))
     except Exception:
         return 0.0
 
@@ -104,7 +110,7 @@ def build_futures_report(limit: int = 8) -> str:
 
 def send_telegram(text: str):
     if not BOT_TOKEN or not CHAT_ID:
-        raise ValueError("Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID in environment variables.")
+        raise ValueError("❌ تأكد من إضافة TELEGRAM_BOT_TOKEN و TELEGRAM_CHAT_ID في إعدادات GitHub Secrets")
 
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
     payload = {
@@ -114,12 +120,16 @@ def send_telegram(text: str):
         "disable_web_page_preview": True,
     }
     
-    # إرسال رسالة تيليجرام (بدون بروكسي، إلا إذا كان تيليجرام محظوراً في بلدك أيضاً)
-    r = requests.post(url, json=payload, timeout=20)
+    r = requests.post(url, json=payload, proxies=PROXIES, timeout=20)
     if not r.ok:
         raise RuntimeError(f"Telegram API error {r.status_code}: {r.text}")
-    print("Message sent successfully!")
+    print("✅ Message sent successfully!")
 
 if __name__ == "__main__":
-    report = build_futures_report(limit=8)
-    send_telegram(report)
+    try:
+        print("⏳ جاري جلب البيانات من Binance...")
+        report = build_futures_report(limit=8)
+        send_telegram(report)
+    except Exception as e:
+        print(f"\n❌ حدث خطأ: {e}")
+        sys.exit(1)
