@@ -1,7 +1,0 @@
-- name: Commit and Push Cache
-  run: |
-    git config --global user.name "GitHub Actions Bot"
-    git config --global user.email "actions@github.com"
-    git add alert_cache.json
-    git commit -m "Update alert cache [skip ci]" || echo "No changes to commit"
-    git push
