@@ -1,29 +1,30 @@
-name: Crypto Scanner Bot
+name: Orion Terminal Radar
 
 on:
-  workflow_dispatch: # يسمح بالتشغيل اليدوي
   schedule:
-    - cron: '*/30 * * * *' # يعمل تلقائياً كل 30 دقيقة (عدله كما تحب)
+    - cron: '*/15 * * * *' # يعمل كل 15 دقيقة
+  workflow_dispatch:      # يسمح بالتشغيل اليدوي
+
+permissions:
+  contents: write
 
 jobs:
-  run-bot:
+  build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout Repository
+      - name: Checkout code
         uses: actions/checkout@v4
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.10'
 
       - name: Install dependencies
         run: pip install requests
 
-      - name: Run Bot Script
+      - name: Run Orion Scanner
         env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          # إذا كان لديك بروكسي، أضفه في إعدادات GitHub (اختياري)
-          HTTP_PROXY: ${{ secrets.HTTP_PROXY }} 
-        run: python CryptoSignalScanfutures.py
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+        run: python orion_scanner.py
