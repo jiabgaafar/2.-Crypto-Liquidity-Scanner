@@ -26,5 +26,11 @@ jobs:
       - name: Run Orion Scanner
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
-          CHAT_ID: ${{ secrets.CHAT_ID }}
+          
+          # 🔴 هنا يتم تحديد مكان الإرسال:
+          # الخيار الأول: إذا كنت تريد الإرسال لنفس قناتك الحالية، اترك السطر التالي كما هو (CHAT_ID).
+          # الخيار الثاني: إذا قمت بإنشاء قناة جديدة ووضعت الآيدي في سر جديد اسمه ORION_CHAT_ID، احذف السطر التالي وضع مكانه: ${{ secrets.ORION_CHAT_ID }}
+          
+          CHAT_ID: ${{ secrets.CHAT_ID }} 
+          
         run: python orion_scanner.py
