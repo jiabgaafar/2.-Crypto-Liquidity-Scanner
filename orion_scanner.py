@@ -9,11 +9,13 @@ RAW_CHAT_IDS = os.getenv("CHAT_ID", "").strip()
 CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 OrionRadar/3.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 OrionRadar/4.0"})
 
 TG_BASE = f"https://api.telegram.org/bot{BOT_TOKEN}"
 VISION_BASE = "https://data-api.binance.vision/api/v3"
 FUTURES_BASE = "https://fapi.binance.com/fapi/v1"
+
+STABLE_COINS = {"USDC", "USDT", "FDUSD", "USDE", "DAI", "TUSD", "BUSD", "USD1"}
 
 
 def send_telegram(message: str) -> bool:
@@ -77,7 +79,6 @@ def format_price(price: float) -> str:
 
 
 def get_top_usdt_symbols(limit: int = 45) -> tuple[list[dict], str]:
-    """نختار أنشط أزواج USDT لقياس سيولتها اللحظية في 15m و 1h و 4h بسرعة"""
     try:
         r = session.get(f"{FUTURES_BASE}/ticker/24hr", timeout=10)
         if r.status_code == 200 and isinstance(r.json(), list):
@@ -91,12 +92,19 @@ def get_top_usdt_symbols(limit: int = 45) -> tuple[list[dict], str]:
         data = r2.json()
         source = "Binance Market Data"
 
-    usdt = [
-        t for t in data
-        if isinstance(t, dict)
-        and str(t.get("symbol", "")).endswith("USDT")
-        and float(t.get("quoteVolume", 0) or 0) > 2_000_000
-    ]
+    usdt = []
+    for t in data:
+        if not isinstance(t, dict):
+            continue
+        sym_raw = str(t.get("symbol", ""))
+        if not sym_raw.endswith("USDT"):
+            continue
+        base_coin = sym_raw[:-4]
+        if base_coin in STABLE_COINS:
+            continue
+        if float(t.get("quoteVolume", 0) or 0) > 2_000_000:
+            usdt.append(t)
+
     usdt.sort(key=lambda x: float(x.get("quoteVolume", 0) or 0), reverse=True)
     return usdt[:limit], source
 
@@ -120,17 +128,15 @@ def analyze_symbol(ticker: dict) -> dict | None:
     symbol = ticker["symbol"]
     sym = symbol[:-4]
 
-    # 1) سيولة آخر 15 دقيقة (شمعة 15m واحدة)
     k_15m = fetch_klines(symbol, "15m", 2)
     if not k_15m:
         return None
     last_15m = k_15m[-1]
-    vol_15m = float(last_15m[7] or 0)  # quote asset volume
+    vol_15m = float(last_15m[7] or 0)
     open_15m = float(last_15m[1] or 0)
     close_15m = float(last_15m[4] or 0)
     chg_15m = ((close_15m - open_15m) / open_15m * 100.0) if open_15m > 0 else 0.0
 
-    # 2) سيولة آخر ساعة (آخر 4 شموع 15m)
     k_1h = fetch_klines(symbol, "15m", 4)
     vol_1h = sum(float(c[7] or 0) for c in k_1h) if k_1h else vol_15m * 4
     if k_1h and float(k_1h[0][1] or 0) > 0:
@@ -140,7 +146,6 @@ def analyze_symbol(ticker: dict) -> dict | None:
     else:
         chg_1h = chg_15m
 
-    # 3) سيولة آخر 4 ساعات (آخر 4 شموع 1h)
     k_4h = fetch_klines(symbol, "1h", 4)
     vol_4h = sum(float(c[7] or 0) for c in k_4h) if k_4h else vol_1h * 4
     if k_4h and float(k_4h[0][1] or 0) > 0:
@@ -150,10 +155,16 @@ def analyze_symbol(ticker: dict) -> dict | None:
     else:
         chg_4h = chg_1h
 
-    # قراءة OI تقريبية للزخم اللحظي (تغير السعر مع تضخم السيولة القصيرة)
     baseline_15m = (vol_4h / 16.0) if vol_4h > 0 else max(vol_15m, 1.0)
     flow_ratio = vol_15m / max(baseline_15m, 1.0)
-    oi_est = max(-99.9, min(99.9, (chg_15m * 0.8) + ((flow_ratio - 1.0) * 4.5 if chg_15m >= 0 else -(flow_ratio - 1.0) * 4.5)))
+    oi_est = max(
+        -99.9,
+        min(
+            99.9,
+            (chg_15m * 0.8)
+            + (((flow_ratio - 1.0) * 4.5) if chg_15m >= 0 else -((flow_ratio - 1.0) * 4.5)),
+        ),
+    )
 
     return {
         "sym": sym,
@@ -168,29 +179,35 @@ def analyze_symbol(ticker: dict) -> dict | None:
     }
 
 
-def build_frame_box(title: str, rows: list[dict], vol_key: str, chg_key: str) -> str:
+def build_clean_section(badge: str, title: str, rows: list[dict], vol_key: str, chg_key: str) -> str:
+    medals = {1: "🥇", 2: "🥈", 3: "🥉"}
     lines = [
-        f"┏━━━━━━━━━━━━━━┓",
-        f"┃ <b>{title}</b>",
-        f"┗━━━━━━━━━━━━━━┛",
+        f"{badge} <b>{title}</b>",
+        "▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬",
     ]
+
     for i, r in enumerate(rows, 1):
+        rank = medals.get(i, f"<b>#{i}</b>")
         v = r[vol_key]
         c = r[chg_key]
         oi = r["oi_est"]
-        dot = "🟢" if c >= 0 else "🔴"
+        trend = "🟢" if c >= 0 else "🔴"
+        oi_icon = "📈" if oi >= 0 else "📉"
+
         lines.append(
-            f"{i}. <b>{r['sym']}</b> | <code>{format_price(r['price'])}</code>\n"
-            f"   💧 سيولة: <b>{format_vol(v)}</b> | {dot} <b>{c:+.2f}%</b>\n"
-            f"   📊 OI تقديري: <b>{oi:+.2f}%</b>"
+            f"{rank} <b>{r['sym']}</b>  •  <code>{format_price(r['price'])}</code>\n"
+            f"   💧 السيولة: <code>{format_vol(v)}</code>  |  {trend} <code>{c:+.2f}%</code>\n"
+            f"   {oi_icon} نسبة OI: <code>{oi:+.2f}%</code>"
         )
         if i < len(rows):
-            lines.append("──────────────")
+            lines.append("┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄")
+
+    lines.append("▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬")
     return "\n".join(lines)
 
 
 def main():
-    print("🚀 بدء فحص السيولة اللحظية (15m / 1h / 4h)...")
+    print("🚀 بدء تشغيل رادار السيولة...")
     try:
         tickers, source_name = get_top_usdt_symbols(limit=45)
         results = []
@@ -210,27 +227,26 @@ def main():
         top_1h = sorted(results, key=lambda x: x["vol_1h"], reverse=True)[:5]
         top_4h = sorted(results, key=lambda x: x["vol_4h"], reverse=True)[:5]
 
-        now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d | %H:%M UTC")
+        now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d • %H:%M UTC")
         header = (
-            f"⚡ <b>رادار السيولة اللحظية (بدون 24 ساعة)</b>\n"
-            f"🕒 الوقت: <code>{now_str}</code>\n"
+            f"⚡ <b>رادار السيولة اللحظية</b>\n"
+            f"🕒 <code>{now_str}</code>\n"
             f"📡 المصدر: <b>{source_name}</b>"
         )
 
-        box_15m = build_frame_box("⏱️ سيولة آخر 15 دقيقة", top_15m, "vol_15m", "chg_15m")
-        box_1h = build_frame_box("🕐 سيولة آخر 1 ساعة", top_1h, "vol_1h", "chg_1h")
-        box_4h = build_frame_box("🕓 سيولة آخر 4 ساعات", top_4h, "vol_4h", "chg_4h")
+        sec_15m = build_clean_section("⏱️", "سيولة آخر 15 دقيقة", top_15m, "vol_15m", "chg_15m")
+        sec_1h = build_clean_section("🕐", "سيولة آخر 1 ساعة", top_1h, "vol_1h", "chg_1h")
+        sec_4h = build_clean_section("🕓", "سيولة آخر 4 ساعات", top_4h, "vol_4h", "chg_4h")
 
-        note = (
-            "📌 <b>ملاحظة:</b> الأرقام محسوبة من شموع التداول للفترة المحددة فقط "
-            "(15 دقيقة، ساعة، 4 ساعات) وليس لإجمالي 24 ساعة.\n"
-            "⚠️ <i>للمتابعة فقط وليست توصية استثمارية.</i>"
+        footer = (
+            "💡 <i>البيانات محسوبة من شموع الفاصل الزمني المحدد فقط.</i>\n"
+            "⚠️ <i>للمتابعة والمعلومات وليست توصية استثمارية.</i>"
         )
 
-        message = "\n\n".join([header, box_15m, box_1h, box_4h, note])
+        message = "\n\n".join([header, sec_15m, sec_1h, sec_4h, footer])
         sent = send_telegram(message)
         if sent:
-            print("✅ تم إرسال تقرير السيولة اللحظية بنجاح.")
+            print("✅ تم إرسال التقرير المنسق بنجاح.")
         else:
             print("❌ فشل إرسال التقرير.")
 
@@ -240,4 +256,4 @@ def main():
 
 if __name__ == "__main__":
     main()
-    
+        
