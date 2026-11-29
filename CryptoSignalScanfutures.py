@@ -1,107 +1,86 @@
 import os
 import requests
+from datetime import datetime
+import time
 
-BOT_TOKEN = os.environ.get("SCANNER_TOKEN", "").strip()
-CHAT_ID = os.environ.get("SCANNER_CHAT_ID", "").strip()
+BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+RAW_CHAT_IDS = os.getenv("CHAT_ID", "").strip()
+CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
+EVENT_NAME = os.getenv("GITHUB_EVENT_NAME", "")
 
-FUTURES_24H_URL = "https://fapi.binance.com/fapi/v1/ticker/24hr"
-VISION_24H_URL = "https://data-api.binance.vision/api/v3/ticker/24hr"
+session = requests.Session()
+session.headers.update({"User-Agent": "Mozilla/5.0 OrionRadar/1.0"})
+TG_BASE = f"https://api.telegram.org/bot{BOT_TOKEN}"
+BINANCE_BASE = "https://data-api.binance.vision/api/v3"
 
+def send_telegram(message):
+    if not BOT_TOKEN or not CHAT_IDS: return False
+    url = f"{TG_BASE}/sendMessage"
+    for chat_id in CHAT_IDS:
+        try:
+            res = session.post(url, json={"chat_id": chat_id, "text": message, "parse_mode": "HTML"}, timeout=15)
+            if res.status_code == 429:
+                time.sleep(5)
+                session.post(url, json={"chat_id": chat_id, "text": message, "parse_mode": "HTML"}, timeout=15)
+        except Exception: pass
+        time.sleep(1) # تأخير بسيط بين الرسائل
 
-def get_24h_tickers():
-    headers = {"User-Agent": "Mozilla/5.0"}
+def format_volume(vol):
+    if vol >= 1_000_000_000: return f"{vol/1_000_000_000:.2f}B"
+    if vol >= 1_000_000: return f"{vol/1_000_000:.2f}M"
+    if vol >= 1_000: return f"{vol/1_000:.2f}K"
+    return f"{vol:.2f}"
 
-    # محاولة أولى: Binance Futures
+def main():
+    print("🚀 بدء بوت Orion Radar...")
     try:
-        r = requests.get(FUTURES_24H_URL, headers=headers, timeout=15)
-        if r.status_code == 200:
-            return r.json(), "Binance Futures"
-    except Exception:
-        pass
+        # جلب جميع بيانات التداول لمرة واحدة
+        res = session.get(f"{BINANCE_BASE}/ticker/24hr", timeout=15).json()
+        if not isinstance(res, list):
+            print("❌ فشل في جلب البيانات من Binance")
+            return
 
-    # بديل عند حظر fapi (مثل 451 على خوادم GitHub): Binance Public Market Data
-    r2 = requests.get(VISION_24H_URL, headers=headers, timeout=20)
-    r2.raise_for_status()
-    return r2.json(), "Binance Market Data"
+        # تصفية العملات مقابل USDT فقط
+        usdt_tickers = [t for t in res if t['symbol'].endswith('USDT')]
 
+        # 1. أعلى العملات من حيث الحجم (High Volume)
+        top_volume = sorted(usdt_tickers, key=lambda x: float(x['quoteVolume']), reverse=True)[:10]
 
-def fmt_price(p: float) -> str:
-    if p >= 100:
-        return f"${p:,.2f}"
-    return f"${p:.4f}"
+        # 2. أكبر الرابحين (Top Gainers)
+        # نستبعد العملات ذات السيولة الضعيفة جداً (أقل من 1 مليون دولار) لتجنب التلاعب
+        valid_tickers = [t for t in usdt_tickers if float(t['quoteVolume']) > 1_000_000]
+        top_gainers = sorted(valid_tickers, key=lambda x: float(x['priceChangePercent']), reverse=True)[:10]
 
+        # 3. أكبر الخاسرين (Top Losers)
+        top_losers = sorted(valid_tickers, key=lambda x: float(x['priceChangePercent']))[:10]
 
-def build_futures_report(limit: int = 8) -> str:
-    tickers, source_name = get_24h_tickers()
+        now_str = datetime.utcnow().strftime("%H:%M UTC")
+        message = f"🪐 <b>Orion Terminal Radar</b> ({now_str})\n" + ("—" * 25) + "\n\n"
 
-    usdt_pairs = [
-        t for t in tickers
-        if isinstance(t, dict)
-        and str(t.get("symbol", "")).endswith("USDT")
-        and float(t.get("quoteVolume", 0) or 0) > 0
-    ]
+        message += "🔥 <b>HIGH VOLUME (USDT)</b>\n"
+        for i, t in enumerate(top_volume, 1):
+            sym = t['symbol'].replace('USDT', '')
+            message += f"{i}. <b>{sym}</b> | Vol: ${format_volume(float(t['quoteVolume']))} | {float(t['priceChangePercent']):+.2f}%\n"
+        message += "\n"
 
-    # ترتيب حسب حجم التداول (High Volume)
-    usdt_pairs.sort(key=lambda x: float(x.get("quoteVolume", 0) or 0), reverse=True)
-    total_pairs = len(usdt_pairs)
-    top_items = usdt_pairs[:limit]
+        message += "🚀 <b>TOP GAINERS</b>\n"
+        for i, t in enumerate(top_gainers, 1):
+            sym = t['symbol'].replace('USDT', '')
+            message += f"{i}. <b>{sym}</b> | {float(t['priceChangePercent']):+.2f}% | P: {float(t['lastPrice']):.4f}\n"
+        message += "\n"
 
-    # متوسط حجم التداول لأعلى 50 عملة لتمييز HighVol و Big
-    avg_vol = (
-        sum(float(x.get("quoteVolume", 0) or 0) for x in usdt_pairs[:50])
-        / max(len(usdt_pairs[:50]), 1)
-    )
+        message += "🩸 <b>TOP LOSERS</b>\n"
+        for i, t in enumerate(top_losers, 1):
+            sym = t['symbol'].replace('USDT', '')
+            message += f"{i}. <b>{sym}</b> | {float(t['priceChangePercent']):+.2f}% | P: {float(t['lastPrice']):.4f}\n"
 
-    lines = [
-        f"📡 <b>CryptoSignalScanfutures</b>   <code>[{len(top_items)}/{total_pairs}]</code>",
-        "<code>SYMBOL  | PRICE     | CHG %</code>",
-        "───────────────────────────",
-    ]
+        message += "\n⚠️ <i>Not financial advice. Data from Binance.</i>"
+        
+        send_telegram(message)
+        print("✅ تم إرسال تقرير Orion بنجاح.")
 
-    for item in top_items:
-        raw_sym = str(item["symbol"])
-        sym = raw_sym[:-4]  # إزالة USDT بأمان
-        price = float(item.get("lastPrice", 0) or 0)
-        chg = float(item.get("priceChangePercent", 0) or 0)
-        qvol = float(item.get("quoteVolume", 0) or 0)
-
-        tags = []
-        if qvol >= avg_vol * 1.2:
-            tags.append("HighVol")
-        if abs(chg) >= 8.0 or qvol >= avg_vol * 2.0:
-            tags.append("Big")
-
-        sign = "+" if chg >= 0 else ""
-        icon = "🟢" if chg >= 0 else "🔴"
-        tag_str = f"\n   └ <i>{' • '.join(tags)}</i>" if tags else ""
-
-        lines.append(
-            f"{icon} <b>{sym:<6}</b> | <code>{fmt_price(price):<9}</code> | <b>{sign}{chg:.2f}%</b>{tag_str}"
-        )
-
-    lines.append("───────────────────────────")
-    lines.append(f"🟢 <i>Connected • {source_name}</i>")
-    return "\n".join(lines)
-
-
-def send_telegram(text: str):
-    if not BOT_TOKEN or not CHAT_ID:
-        raise ValueError("Missing SCANNER_TOKEN or SCANNER_CHAT_ID in environment variables.")
-
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-    payload = {
-        "chat_id": CHAT_ID,
-        "text": text,
-        "parse_mode": "HTML",
-        "disable_web_page_preview": True,
-    }
-    r = requests.post(url, json=payload, timeout=20)
-    if not r.ok:
-        raise RuntimeError(f"Telegram API error {r.status_code}: {r.text}")
-    print("Message sent successfully!")
-
+    except Exception as e:
+        print(f"❌ خطأ: {e}")
 
 if __name__ == "__main__":
-    report = build_futures_report(limit=8)
-    send_telegram(report)
-    
+    main()
