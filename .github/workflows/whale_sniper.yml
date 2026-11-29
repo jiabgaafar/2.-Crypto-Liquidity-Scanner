@@ -21,7 +21,7 @@ jobs:
           python-version: "3.11"
 
       - name: Install dependencies
-        run: pip install requests pandas mplfinance
+        run: pip install --upgrade pip && pip install requests pandas mplfinance six
 
       - name: Run Whale Sniper
         env:
