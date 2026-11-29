@@ -9,7 +9,7 @@ RAW_CHAT_IDS = os.getenv("CHAT_ID", "").strip()
 CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 OrionRadar/4.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 OrionRadar/6.0"})
 
 TG_BASE = f"https://api.telegram.org/bot{BOT_TOKEN}"
 VISION_BASE = "https://data-api.binance.vision/api/v3"
@@ -78,9 +78,10 @@ def format_price(price: float) -> str:
     return f"${price:.6f}"
 
 
-def get_top_usdt_symbols(limit: int = 45) -> tuple[list[dict], str]:
+def get_broad_usdt_symbols(limit: int = 700) -> tuple[list[dict], str]:
+    """يجلب حتى 700 زوج USDT (باستثناء العملات المستقرة)."""
     try:
-        r = session.get(f"{FUTURES_BASE}/ticker/24hr", timeout=10)
+        r = session.get(f"{FUTURES_BASE}/ticker/24hr", timeout=12)
         if r.status_code == 200 and isinstance(r.json(), list):
             data = r.json()
             source = "Binance Futures"
@@ -102,7 +103,7 @@ def get_top_usdt_symbols(limit: int = 45) -> tuple[list[dict], str]:
         base_coin = sym_raw[:-4]
         if base_coin in STABLE_COINS:
             continue
-        if float(t.get("quoteVolume", 0) or 0) > 2_000_000:
+        if float(t.get("quoteVolume", 0) or 0) > 0:
             usdt.append(t)
 
     usdt.sort(key=lambda x: float(x.get("quoteVolume", 0) or 0), reverse=True)
@@ -115,7 +116,7 @@ def fetch_klines(symbol: str, interval: str, limit: int) -> list:
             r = session.get(
                 f"{base}/klines",
                 params={"symbol": symbol, "interval": interval, "limit": limit},
-                timeout=8,
+                timeout=5,
             )
             if r.status_code == 200 and isinstance(r.json(), list) and len(r.json()) > 0:
                 return r.json()
@@ -127,31 +128,30 @@ def fetch_klines(symbol: str, interval: str, limit: int) -> list:
 def analyze_symbol(ticker: dict) -> dict | None:
     symbol = ticker["symbol"]
     sym = symbol[:-4]
+    time.sleep(0.02)
 
-    k_15m = fetch_klines(symbol, "15m", 2)
+    # جلب آخر 4 شموع 15m (تعطي آخر 15 دقيقة وآخر ساعة)
+    k_15m = fetch_klines(symbol, "15m", 4)
     if not k_15m:
         return None
+
     last_15m = k_15m[-1]
     vol_15m = float(last_15m[7] or 0)
     open_15m = float(last_15m[1] or 0)
     close_15m = float(last_15m[4] or 0)
     chg_15m = ((close_15m - open_15m) / open_15m * 100.0) if open_15m > 0 else 0.0
 
-    k_1h = fetch_klines(symbol, "15m", 4)
-    vol_1h = sum(float(c[7] or 0) for c in k_1h) if k_1h else vol_15m * 4
-    if k_1h and float(k_1h[0][1] or 0) > 0:
-        open_1h = float(k_1h[0][1])
-        close_1h = float(k_1h[-1][4])
-        chg_1h = ((close_1h - open_1h) / open_1h * 100.0)
+    vol_1h = sum(float(c[7] or 0) for c in k_15m)
+    if float(k_15m[0][1] or 0) > 0:
+        chg_1h = ((close_15m - float(k_15m[0][1])) / float(k_15m[0][1]) * 100.0)
     else:
         chg_1h = chg_15m
 
+    # جلب آخر 4 شموع 1h (تعطي آخر 4 ساعات)
     k_4h = fetch_klines(symbol, "1h", 4)
     vol_4h = sum(float(c[7] or 0) for c in k_4h) if k_4h else vol_1h * 4
     if k_4h and float(k_4h[0][1] or 0) > 0:
-        open_4h = float(k_4h[0][1])
-        close_4h = float(k_4h[-1][4])
-        chg_4h = ((close_4h - open_4h) / open_4h * 100.0)
+        chg_4h = ((close_15m - float(k_4h[0][1])) / float(k_4h[0][1]) * 100.0)
     else:
         chg_4h = chg_1h
 
@@ -207,12 +207,12 @@ def build_clean_section(badge: str, title: str, rows: list[dict], vol_key: str, 
 
 
 def main():
-    print("🚀 بدء تشغيل رادار السيولة...")
+    print("🚀 بدء فحص حتى 700 عملة...")
     try:
-        tickers, source_name = get_top_usdt_symbols(limit=45)
+        tickers, source_name = get_broad_usdt_symbols(limit=700)
         results = []
 
-        with ThreadPoolExecutor(max_workers=8) as pool:
+        with ThreadPoolExecutor(max_workers=20) as pool:
             futures = [pool.submit(analyze_symbol, t) for t in tickers]
             for fut in as_completed(futures):
                 item = fut.result()
@@ -231,7 +231,7 @@ def main():
         header = (
             f"⚡ <b>رادار السيولة اللحظية</b>\n"
             f"🕒 <code>{now_str}</code>\n"
-            f"📡 المصدر: <b>{source_name}</b>"
+            f"📡 المصدر: <b>{source_name}</b> | شمل: <code>{len(results)}</code> عملة"
         )
 
         sec_15m = build_clean_section("⏱️", "سيولة آخر 15 دقيقة", top_15m, "vol_15m", "chg_15m")
@@ -239,14 +239,14 @@ def main():
         sec_4h = build_clean_section("🕓", "سيولة آخر 4 ساعات", top_4h, "vol_4h", "chg_4h")
 
         footer = (
-            "💡 <i>البيانات محسوبة من شموع الفاصل الزمني المحدد فقط.</i>\n"
+            "💡 <i>فحص واسع لأزواج USDT في الفواصل الزمنية المحددة.</i>\n"
             "⚠️ <i>للمتابعة والمعلومات وليست توصية استثمارية.</i>"
         )
 
         message = "\n\n".join([header, sec_15m, sec_1h, sec_4h, footer])
         sent = send_telegram(message)
         if sent:
-            print("✅ تم إرسال التقرير المنسق بنجاح.")
+            print(f"✅ تم إرسال التقرير بنجاح (تم فحص {len(results)} عملة).")
         else:
             print("❌ فشل إرسال التقرير.")
 
@@ -256,4 +256,4 @@ def main():
 
 if __name__ == "__main__":
     main()
-        
+                
