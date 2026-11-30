@@ -77,7 +77,7 @@ def send_telegram_photo(photo_buf, caption, chat_id):
             session.post(url, data=data, files=files, timeout=15)
     except Exception as e: 
         print(f"خطأ في الإرسال: {e}")
-    time.sleep(2) # تأخير بين كل صورة وأخرى
+    time.sleep(2)
 
 def generate_chart_image(exchange, symbol):
     try:
@@ -130,9 +130,7 @@ def generate_chart_image(exchange, symbol):
         return buf
     except Exception: return None
 
-# ================== دوال الفحص (معدلة لترسل فوراً) ==================
-# بدلاً من إرجاع قائمة، سترسل الإشارة فورا باستخدام yield
-
+# ================== Binance ==================
 def check_binance_single(symbol, vol_24h):
     try:
         res = session.get(f"{BINANCE_BASE}/klines", params={"symbol": symbol, "interval": "5m", "limit": 1}, timeout=8).json()
@@ -179,9 +177,33 @@ def scan_all_binance():
         futures = {executor.submit(check_binance_single, sym, vol): sym for sym, vol in tickers.items()}
         for future in as_completed(futures):
             result = future.result()
-            if result: yield result # 🔴 الإرسال الفوري هنا
+            if result: yield result
 
-# (تطبق نفس الفكرة على KuCoin, OKX, Bybit)
+# ================== KuCoin ==================
+def check_kucoin_single(symbol, vol_24h):
+    try:
+        res = session.get(f"{KUCOIN_BASE}/api/v1/market/candles", params={"type": "5min", "symbol": symbol}, timeout=8).json()
+        candles = res.get("data", [])
+        if not isinstance(candles, list) or len(candles) == 0: return None
+        current = candles[0]
+        open_p, close_p, quote_vol_5m = float(current[1]), float(current[2]), float(current[6])
+        if close_p <= 0 or vol_24h <= 0 or quote_vol_5m < MIN_5M_VOLUME: return None
+        
+        base_vol = quote_vol_5m / close_p
+        price_change = ((close_p - open_p) / open_p) * 100
+        anomaly_percent = (quote_vol_5m / vol_24h) * 100
+        clean_sym = symbol.replace("-USDT", "")
+
+        if abs(price_change) > MAX_PRICE_CHANGE: return None
+
+        if anomaly_percent >= ANOMALY_THRESHOLD:
+            icon = "🟢" if price_change >= 0 else "🔴"
+            activity = "Buying" if price_change >= 0 else "Selling"
+            verb = "bought" if price_change >= 0 else "sold"
+            return {"exchange": "KuCoin", "symbol": symbol, "text": f"{clean_sym}/USDT [KuCoin]\nBig Whales {activity} Activity {icon}\n{base_vol:,.2f} {clean_sym} have been {verb}\n💰 Price: {format_price(close_p)} USDT ({price_change:+.2f}%)\n📊 Order Size: {quote_vol_5m/1000:,.2f}K USDT ({anomaly_percent:.2f}%)\n⏳ Duration: 5 minutes\n📈 24h Vol: {vol_24h/1000000:,.2f}M USDT"}
+    except Exception: pass
+    return None
+
 def scan_all_kucoin():
     try:
         res = session.get(f"{KUCOIN_BASE}/api/v1/market/allTickers", timeout=12).json()
@@ -193,6 +215,31 @@ def scan_all_kucoin():
             result = future.result()
             if result: yield result
 
+# ================== OKX ==================
+def check_okx_single(symbol, vol_24h):
+    try:
+        res = session.get(f"{OKX_BASE}/api/v5/market/candles", params={"instId": symbol, "bar": "5m", "limit": 1}, timeout=8).json()
+        candles = res.get("data", [])
+        if not isinstance(candles, list) or len(candles) == 0: return None
+        current = candles[0]
+        open_p, close_p, quote_vol_5m = float(current[1]), float(current[4]), float(current[7])
+        if close_p <= 0 or vol_24h <= 0 or quote_vol_5m < MIN_5M_VOLUME: return None
+        
+        base_vol = quote_vol_5m / close_p
+        price_change = ((close_p - open_p) / open_p) * 100
+        anomaly_percent = (quote_vol_5m / vol_24h) * 100
+        ccy = symbol.split("-")[0]
+
+        if abs(price_change) > MAX_PRICE_CHANGE: return None
+
+        if anomaly_percent >= ANOMALY_THRESHOLD:
+            icon = "🟢" if price_change >= 0 else "🔴"
+            activity = "Buying" if price_change >= 0 else "Selling"
+            verb = "bought" if price_change >= 0 else "sold"
+            return {"exchange": "OKX", "symbol": symbol, "text": f"{ccy}/USDT [OKX]\nBig Whales {activity} Activity {icon}\n{base_vol:,.2f} {ccy} have been {verb}\n💰 Price: {format_price(close_p)} USDT ({price_change:+.2f}%)\n📊 Order Size: {quote_vol_5m/1000:,.2f}K USDT ({anomaly_percent:.2f}%)\n⏳ Duration: 5 minutes\n📈 24h Vol: {vol_24h/1000000:,.2f}M USDT"}
+    except Exception: pass
+    return None
+
 def scan_all_okx():
     try:
         res = session.get(f"{OKX_BASE}/api/v5/market/tickers", params={"instType": "SWAP"}, timeout=12).json()
@@ -203,6 +250,32 @@ def scan_all_okx():
         for future in as_completed(futures):
             result = future.result()
             if result: yield result
+
+# ================== Bybit ==================
+def check_bybit_single(symbol, vol_24h):
+    try:
+        response = session.get(f"{BYBIT_BASE}/v5/market/kline", params={"category": "linear", "symbol": symbol, "interval": "5", "limit": 1}, timeout=8)
+        if response.status_code != 200: return None
+        data = response.json().get("result", {}).get("list", [])
+        if len(data) == 0: return None
+        current = data[0] 
+        open_p, close_p, quote_vol_5m = float(current[1]), float(current[4]), float(current[6])
+        if close_p <= 0 or vol_24h <= 0 or quote_vol_5m < MIN_5M_VOLUME: return None
+        
+        base_vol = quote_vol_5m / close_p
+        price_change = ((close_p - open_p) / open_p) * 100
+        anomaly_percent = (quote_vol_5m / vol_24h) * 100
+        clean_sym = symbol.replace("USDT", "")
+
+        if abs(price_change) > MAX_PRICE_CHANGE: return None
+
+        if anomaly_percent >= ANOMALY_THRESHOLD:
+            icon = "🟢" if price_change >= 0 else "🔴"
+            activity = "Buying" if price_change >= 0 else "Selling"
+            verb = "bought" if price_change >= 0 else "sold"
+            return {"exchange": "Bybit", "symbol": symbol, "text": f"{clean_sym}/USDT [Bybit]\nBig Whales {activity} Activity {icon}\n{base_vol:,.2f} {clean_sym} have been {verb}\n💰 Price: {format_price(close_p)} USDT ({price_change:+.2f}%)\n📊 Order Size: {quote_vol_5m/1000:,.2f}K USDT ({anomaly_percent:.2f}%)\n⏳ Duration: 5 minutes\n📈 24h Vol: {vol_24h/1000000:,.2f}M USDT"}
+    except Exception: pass
+    return None
 
 def scan_all_bybit():
     try:
@@ -216,14 +289,12 @@ def scan_all_bybit():
             result = future.result()
             if result: yield result
 
-
-# ================== التشغيل الرئيسي ==================
+# ================== Main ==================
 def main():
     print("🐋 بدء صائد الحيتان (إرسال فوري بمجرد الاصطياد)...")
     cache = load_cache()
     now = datetime.utcnow()
     
-    # دمج كل المولدات (Generators)
     all_scanners = [scan_all_okx(), scan_all_kucoin(), scan_all_bybit(), scan_all_binance()]
     
     found_count = 0
@@ -232,12 +303,10 @@ def main():
         for alert in scanner:
             key = f"{alert['exchange']}_{alert['symbol']}"
             
-            # التحقق من الذاكرة
             if key in cache:
                 last_time = datetime.fromisoformat(cache[key])
                 if now - last_time < timedelta(minutes=COOLDOWN_MINUTES): continue 
             
-            # إذا كان جديداً، أرسله فوراً
             found_count += 1
             print(f"📈 [{found_count}] اصطياد فوري: {alert['exchange']} | {alert['symbol']}")
             
@@ -246,7 +315,6 @@ def main():
                 if chart_image: send_telegram_photo(chart_image, alert['text'], chat_id)
                 else: send_telegram(alert['text'])
             
-            # حفظ الذاكرة فوراً بعد الإرسال
             cache[key] = now.isoformat() 
             save_cache(cache)
 
