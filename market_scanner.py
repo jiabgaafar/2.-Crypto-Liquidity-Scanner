@@ -14,7 +14,7 @@ CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
 EVENT_NAME = os.getenv("GITHUB_EVENT_NAME", "")
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 WhaleSniperBot/12.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 WhaleSniperBot/14.0"})
 
 TG_BASE      = "https://api.telegram.org/bot"
 OKX_BASE     = "https://www.okx.com"
@@ -22,11 +22,11 @@ KUCOIN_BASE  = "https://api.kucoin.com"
 BYBIT_BASE   = "https://api.bybit.com"
 BINANCE_BASE = "https://data-api.binance.vision/api/v3"
 
-# ⚙️ الإعدادات
-ANOMALY_THRESHOLD = 2.5       
+# ⚙️ الإعدادات الصارمة (جودة عالية جداً)
+ANOMALY_THRESHOLD = 2.5       # حساسية عالية لا ترسل إلا الحركات القوية
 COOLDOWN_MINUTES = 30         
-MIN_24H_VOLUME = 500000       
-MIN_5M_VOLUME = 20000         
+MIN_24H_VOLUME = 500000       # سيولة العملة 500 ألف دولار
+MIN_5M_VOLUME = 20000         # سيولة 5 دقائق 20 ألف دولار
 MAX_PRICE_CHANGE = 15.0       
 CACHE_FILE = "alert_cache.json"
 
@@ -77,7 +77,7 @@ def send_telegram_photo(photo_buf, caption, chat_id):
             session.post(url, data=data, files=files, timeout=15)
     except Exception as e: 
         print(f"خطأ في الإرسال: {e}")
-    time.sleep(2)
+    time.sleep(2) # تأخير بين كل صورة وأخرى
 
 def generate_chart_image(exchange, symbol):
     try:
@@ -130,7 +130,8 @@ def generate_chart_image(exchange, symbol):
         return buf
     except Exception: return None
 
-# ================== Binance ==================
+# ================== دوال الفحص (ترسل فوراً بمجرد العثور على إشارة) ==================
+
 def check_binance_single(symbol, vol_24h):
     try:
         res = session.get(f"{BINANCE_BASE}/klines", params={"symbol": symbol, "interval": "5m", "limit": 1}, timeout=8).json()
@@ -177,9 +178,8 @@ def scan_all_binance():
         futures = {executor.submit(check_binance_single, sym, vol): sym for sym, vol in tickers.items()}
         for future in as_completed(futures):
             result = future.result()
-            if result: yield result
+            if result: yield result # 🔴 يرسل بمجرد الاكتشاف
 
-# ================== KuCoin ==================
 def check_kucoin_single(symbol, vol_24h):
     try:
         res = session.get(f"{KUCOIN_BASE}/api/v1/market/candles", params={"type": "5min", "symbol": symbol}, timeout=8).json()
@@ -215,7 +215,6 @@ def scan_all_kucoin():
             result = future.result()
             if result: yield result
 
-# ================== OKX ==================
 def check_okx_single(symbol, vol_24h):
     try:
         res = session.get(f"{OKX_BASE}/api/v5/market/candles", params={"instId": symbol, "bar": "5m", "limit": 1}, timeout=8).json()
@@ -251,7 +250,6 @@ def scan_all_okx():
             result = future.result()
             if result: yield result
 
-# ================== Bybit ==================
 def check_bybit_single(symbol, vol_24h):
     try:
         response = session.get(f"{BYBIT_BASE}/v5/market/kline", params={"category": "linear", "symbol": symbol, "interval": "5", "limit": 1}, timeout=8)
@@ -289,16 +287,18 @@ def scan_all_bybit():
             result = future.result()
             if result: yield result
 
-# ================== Main ==================
+# ================== التشغيل الرئيسي ==================
 def main():
-    print("🐋 بدء صائد الحيتان (إرسال فوري بمجرد الاصطياد)...")
+    print("🐋 بدء صائد الحيتان (إرسال فوري - جودة عالية)...")
     cache = load_cache()
     now = datetime.utcnow()
     
+    # دمج كل المولدات
     all_scanners = [scan_all_okx(), scan_all_kucoin(), scan_all_bybit(), scan_all_binance()]
     
     found_count = 0
     
+    # المرور على كل منصة، وبمجرد إيجاد إشارة يتم إرسالها فوراً
     for scanner in all_scanners:
         for alert in scanner:
             key = f"{alert['exchange']}_{alert['symbol']}"
@@ -310,16 +310,18 @@ def main():
             found_count += 1
             print(f"📈 [{found_count}] اصطياد فوري: {alert['exchange']} | {alert['symbol']}")
             
+            # توليد الصورة وإرسالها فوراً
             chart_image = generate_chart_image(alert['exchange'], alert['symbol'])
             for chat_id in CHAT_IDS:
                 if chart_image: send_telegram_photo(chart_image, alert['text'], chat_id)
                 else: send_telegram(alert['text'])
             
+            # حفظ في الذاكرة فوراً
             cache[key] = now.isoformat() 
             save_cache(cache)
 
     if found_count == 0:
-        print("ℹ️ لا توجد إشارات جديدة قوية حالياً.")
+        print("ℹ️ لا توجد إشارات جديدة في هذه الدورة.")
         if EVENT_NAME == "workflow_dispatch":
             send_telegram("✅ <b>صائد الحيتان يعمل!</b>\nالسوق هادئ حالياً.")
     else:
