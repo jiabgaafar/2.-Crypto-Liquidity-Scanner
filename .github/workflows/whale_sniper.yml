@@ -25,6 +25,7 @@ jobs:
 
       - name: Run Whale Sniper
         env:
-          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
-          CHAT_ID: ${{ secrets.CHAT_ID }}
+          WHALE_BOT_TOKEN: ${{ secrets.WHALE_BOT_TOKEN }}
+          WHALE_CHAT_ID: ${{ secrets.WHALE_CHAT_ID }}
         run: python market_scanner.py
+        
