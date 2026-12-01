@@ -14,19 +14,16 @@ CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
 EVENT_NAME = os.getenv("GITHUB_EVENT_NAME", "")
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 WhaleSniperBot/14.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 WhaleSniperBinance/1.0"})
 
 TG_BASE      = "https://api.telegram.org/bot"
-OKX_BASE     = "https://www.okx.com"
-KUCOIN_BASE  = "https://api.kucoin.com"
-BYBIT_BASE   = "https://api.bybit.com"
 BINANCE_BASE = "https://data-api.binance.vision/api/v3"
 
-# ⚙️ الإعدادات الصارمة (جودة عالية جداً)
-ANOMALY_THRESHOLD = 2.5       # حساسية عالية لا ترسل إلا الحركات القوية
-COOLDOWN_MINUTES = 30         
-MIN_24H_VOLUME = 500000       # سيولة العملة 500 ألف دولار
-MIN_5M_VOLUME = 20000         # سيولة 5 دقائق 20 ألف دولار
+# ⚙️ الإعدادات (متوازنة لتعمل بشكل مستمر وبدون إزعاج)
+ANOMALY_THRESHOLD = 1.5       # الحساسية
+COOLDOWN_MINUTES = 60         # وقت الانتظار قبل تكرار نفس العملة
+MIN_24H_VOLUME = 300000       # الحد الأدنى لحجم اليوم (300 ألف دولار)
+MIN_5M_VOLUME = 15000         # الحد الأدنى لسيولة 5 دقائق (15 ألف دولار)
 MAX_PRICE_CHANGE = 15.0       
 CACHE_FILE = "alert_cache.json"
 
@@ -77,39 +74,15 @@ def send_telegram_photo(photo_buf, caption, chat_id):
             session.post(url, data=data, files=files, timeout=15)
     except Exception as e: 
         print(f"خطأ في الإرسال: {e}")
-    time.sleep(2) # تأخير بين كل صورة وأخرى
+    time.sleep(2)
 
-def generate_chart_image(exchange, symbol):
+def generate_chart_image(symbol):
     try:
-        df = None
-        if exchange == "Binance":
-            res = session.get(f"{BINANCE_BASE}/klines", params={"symbol": symbol, "interval": "5m", "limit": 50}, timeout=10).json()
-            if not isinstance(res, list): return None
-            df = pd.DataFrame(res, columns=['time', 'open', 'high', 'low', 'close', 'volume', 'close_time', 'qav', 'num_trades', 'tbbav', 'tbqav', 'ignore'])
-            df['time'] = pd.to_datetime(df['time'].astype(int), unit='ms')
-        elif exchange == "KuCoin":
-            res = session.get(f"{KUCOIN_BASE}/api/v1/market/candles", params={"type": "5min", "symbol": symbol}, timeout=10).json()
-            data = res.get("data", [])
-            if not isinstance(data, list): return None
-            df = pd.DataFrame(data, columns=['time', 'open', 'close', 'high', 'low', 'volume', 'turnover'])
-            df = df.iloc[::-1]
-            df['time'] = pd.to_datetime(df['time'].astype(int), unit='s')
-        elif exchange == "OKX":
-            res = session.get(f"{OKX_BASE}/api/v5/market/candles", params={"instId": symbol, "bar": "5m", "limit": 50}, timeout=10).json()
-            data = res.get("data", [])
-            if not isinstance(data, list): return None
-            df = pd.DataFrame(data, columns=['time', 'open', 'high', 'low', 'close', 'vol', 'volCcy', 'volCcyQuote', 'confirm'])
-            df = df.iloc[::-1] 
-            df['volume'] = df['vol']
-            df['time'] = pd.to_datetime(df['time'].astype(int), unit='ms')
-        elif exchange == "Bybit":
-            res = session.get(f"{BYBIT_BASE}/v5/market/kline", params={"category": "linear", "symbol": symbol, "interval": "5", "limit": 50}, timeout=10).json()
-            data = res.get("result", {}).get("list", [])
-            if not isinstance(data, list): return None
-            df = pd.DataFrame(data, columns=['time', 'open', 'high', 'low', 'close', 'volume', 'turnover'])
-            df = df.iloc[::-1]
-            df['time'] = pd.to_datetime(df['time'].astype(int), unit='ms')
-
+        res = session.get(f"{BINANCE_BASE}/klines", params={"symbol": symbol, "interval": "5m", "limit": 50}, timeout=10).json()
+        if not isinstance(res, list): return None
+        df = pd.DataFrame(res, columns=['time', 'open', 'high', 'low', 'close', 'volume', 'close_time', 'qav', 'num_trades', 'tbbav', 'tbqav', 'ignore'])
+        df['time'] = pd.to_datetime(df['time'].astype(int), unit='ms')
+        
         if df is None or df.empty: return None
         df.set_index('time', inplace=True)
         for col in ['open', 'high', 'low', 'close', 'volume']: df[col] = df[col].astype(float)
@@ -130,7 +103,7 @@ def generate_chart_image(exchange, symbol):
         return buf
     except Exception: return None
 
-# ================== دوال الفحص (ترسل فوراً بمجرد العثور على إشارة) ==================
+# ================== دوال الفحص (Binance فقط) ==================
 
 def check_binance_single(symbol, vol_24h):
     try:
@@ -178,154 +151,45 @@ def scan_all_binance():
         futures = {executor.submit(check_binance_single, sym, vol): sym for sym, vol in tickers.items()}
         for future in as_completed(futures):
             result = future.result()
-            if result: yield result # 🔴 يرسل بمجرد الاكتشاف
-
-def check_kucoin_single(symbol, vol_24h):
-    try:
-        res = session.get(f"{KUCOIN_BASE}/api/v1/market/candles", params={"type": "5min", "symbol": symbol}, timeout=8).json()
-        candles = res.get("data", [])
-        if not isinstance(candles, list) or len(candles) == 0: return None
-        current = candles[0]
-        open_p, close_p, quote_vol_5m = float(current[1]), float(current[2]), float(current[6])
-        if close_p <= 0 or vol_24h <= 0 or quote_vol_5m < MIN_5M_VOLUME: return None
-        
-        base_vol = quote_vol_5m / close_p
-        price_change = ((close_p - open_p) / open_p) * 100
-        anomaly_percent = (quote_vol_5m / vol_24h) * 100
-        clean_sym = symbol.replace("-USDT", "")
-
-        if abs(price_change) > MAX_PRICE_CHANGE: return None
-
-        if anomaly_percent >= ANOMALY_THRESHOLD:
-            icon = "🟢" if price_change >= 0 else "🔴"
-            activity = "Buying" if price_change >= 0 else "Selling"
-            verb = "bought" if price_change >= 0 else "sold"
-            return {"exchange": "KuCoin", "symbol": symbol, "text": f"{clean_sym}/USDT [KuCoin]\nBig Whales {activity} Activity {icon}\n{base_vol:,.2f} {clean_sym} have been {verb}\n💰 Price: {format_price(close_p)} USDT ({price_change:+.2f}%)\n📊 Order Size: {quote_vol_5m/1000:,.2f}K USDT ({anomaly_percent:.2f}%)\n⏳ Duration: 5 minutes\n📈 24h Vol: {vol_24h/1000000:,.2f}M USDT"}
-    except Exception: pass
-    return None
-
-def scan_all_kucoin():
-    try:
-        res = session.get(f"{KUCOIN_BASE}/api/v1/market/allTickers", timeout=12).json()
-        tickers = {item['symbol']: float(item['volValue']) for item in res.get("data", {}).get("ticker", []) if item['symbol'].endswith('-USDT') and float(item['volValue']) > MIN_24H_VOLUME}
-    except Exception: return
-    with ThreadPoolExecutor(max_workers=20) as executor:
-        futures = {executor.submit(check_kucoin_single, sym, vol): sym for sym, vol in tickers.items()}
-        for future in as_completed(futures):
-            result = future.result()
-            if result: yield result
-
-def check_okx_single(symbol, vol_24h):
-    try:
-        res = session.get(f"{OKX_BASE}/api/v5/market/candles", params={"instId": symbol, "bar": "5m", "limit": 1}, timeout=8).json()
-        candles = res.get("data", [])
-        if not isinstance(candles, list) or len(candles) == 0: return None
-        current = candles[0]
-        open_p, close_p, quote_vol_5m = float(current[1]), float(current[4]), float(current[7])
-        if close_p <= 0 or vol_24h <= 0 or quote_vol_5m < MIN_5M_VOLUME: return None
-        
-        base_vol = quote_vol_5m / close_p
-        price_change = ((close_p - open_p) / open_p) * 100
-        anomaly_percent = (quote_vol_5m / vol_24h) * 100
-        ccy = symbol.split("-")[0]
-
-        if abs(price_change) > MAX_PRICE_CHANGE: return None
-
-        if anomaly_percent >= ANOMALY_THRESHOLD:
-            icon = "🟢" if price_change >= 0 else "🔴"
-            activity = "Buying" if price_change >= 0 else "Selling"
-            verb = "bought" if price_change >= 0 else "sold"
-            return {"exchange": "OKX", "symbol": symbol, "text": f"{ccy}/USDT [OKX]\nBig Whales {activity} Activity {icon}\n{base_vol:,.2f} {ccy} have been {verb}\n💰 Price: {format_price(close_p)} USDT ({price_change:+.2f}%)\n📊 Order Size: {quote_vol_5m/1000:,.2f}K USDT ({anomaly_percent:.2f}%)\n⏳ Duration: 5 minutes\n📈 24h Vol: {vol_24h/1000000:,.2f}M USDT"}
-    except Exception: pass
-    return None
-
-def scan_all_okx():
-    try:
-        res = session.get(f"{OKX_BASE}/api/v5/market/tickers", params={"instType": "SWAP"}, timeout=12).json()
-        tickers = {item.get("instId"): float(item.get("volCcy24h", 0)) * float(item.get("last", 0)) for item in res.get("data", []) if item.get("instId").endswith("-USDT-SWAP") and float(item.get("volCcy24h", 0)) * float(item.get("last", 0)) > MIN_24H_VOLUME}
-    except Exception: return
-    with ThreadPoolExecutor(max_workers=20) as executor:
-        futures = {executor.submit(check_okx_single, sym, vol): sym for sym, vol in tickers.items()}
-        for future in as_completed(futures):
-            result = future.result()
-            if result: yield result
-
-def check_bybit_single(symbol, vol_24h):
-    try:
-        response = session.get(f"{BYBIT_BASE}/v5/market/kline", params={"category": "linear", "symbol": symbol, "interval": "5", "limit": 1}, timeout=8)
-        if response.status_code != 200: return None
-        data = response.json().get("result", {}).get("list", [])
-        if len(data) == 0: return None
-        current = data[0] 
-        open_p, close_p, quote_vol_5m = float(current[1]), float(current[4]), float(current[6])
-        if close_p <= 0 or vol_24h <= 0 or quote_vol_5m < MIN_5M_VOLUME: return None
-        
-        base_vol = quote_vol_5m / close_p
-        price_change = ((close_p - open_p) / open_p) * 100
-        anomaly_percent = (quote_vol_5m / vol_24h) * 100
-        clean_sym = symbol.replace("USDT", "")
-
-        if abs(price_change) > MAX_PRICE_CHANGE: return None
-
-        if anomaly_percent >= ANOMALY_THRESHOLD:
-            icon = "🟢" if price_change >= 0 else "🔴"
-            activity = "Buying" if price_change >= 0 else "Selling"
-            verb = "bought" if price_change >= 0 else "sold"
-            return {"exchange": "Bybit", "symbol": symbol, "text": f"{clean_sym}/USDT [Bybit]\nBig Whales {activity} Activity {icon}\n{base_vol:,.2f} {clean_sym} have been {verb}\n💰 Price: {format_price(close_p)} USDT ({price_change:+.2f}%)\n📊 Order Size: {quote_vol_5m/1000:,.2f}K USDT ({anomaly_percent:.2f}%)\n⏳ Duration: 5 minutes\n📈 24h Vol: {vol_24h/1000000:,.2f}M USDT"}
-    except Exception: pass
-    return None
-
-def scan_all_bybit():
-    try:
-        response = session.get(f"{BYBIT_BASE}/v5/market/tickers", params={"category": "linear"}, timeout=12)
-        if response.status_code != 200: return
-        tickers = {item.get("symbol"): float(item.get("turnover24h", 0)) for item in response.json().get("result", {}).get("list", []) if item.get("symbol").endswith("USDT") and float(item.get("turnover24h", 0)) > MIN_24H_VOLUME}
-    except Exception: return
-    with ThreadPoolExecutor(max_workers=10) as executor:
-        futures = {executor.submit(check_bybit_single, sym, vol): sym for sym, vol in tickers.items()}
-        for future in as_completed(futures):
-            result = future.result()
-            if result: yield result
+            if result: yield result # 🔴 يرجع الإشارة فوراً بمجرد اكتشافها
 
 # ================== التشغيل الرئيسي ==================
 def main():
-    print("🐋 بدء صائد الحيتان (إرسال فوري - جودة عالية)...")
+    print("🟡 بدء صائد الحيتان (منصة Binance فقط)...")
     cache = load_cache()
     now = datetime.utcnow()
     
-    # دمج كل المولدات
-    all_scanners = [scan_all_okx(), scan_all_kucoin(), scan_all_bybit(), scan_all_binance()]
+    # المولد الخاص بـ Binance فقط
+    scanner = scan_all_binance()
     
     found_count = 0
     
-    # المرور على كل منصة، وبمجرد إيجاد إشارة يتم إرسالها فوراً
-    for scanner in all_scanners:
-        for alert in scanner:
-            key = f"{alert['exchange']}_{alert['symbol']}"
-            
-            if key in cache:
-                last_time = datetime.fromisoformat(cache[key])
-                if now - last_time < timedelta(minutes=COOLDOWN_MINUTES): continue 
-            
-            found_count += 1
-            print(f"📈 [{found_count}] اصطياد فوري: {alert['exchange']} | {alert['symbol']}")
-            
-            # توليد الصورة وإرسالها فوراً
-            chart_image = generate_chart_image(alert['exchange'], alert['symbol'])
-            for chat_id in CHAT_IDS:
-                if chart_image: send_telegram_photo(chart_image, alert['text'], chat_id)
-                else: send_telegram(alert['text'])
-            
-            # حفظ في الذاكرة فوراً
-            cache[key] = now.isoformat() 
-            save_cache(cache)
+    for alert in scanner:
+        key = f"{alert['exchange']}_{alert['symbol']}"
+        
+        if key in cache:
+            last_time = datetime.fromisoformat(cache[key])
+            if now - last_time < timedelta(minutes=COOLDOWN_MINUTES): continue 
+        
+        found_count += 1
+        print(f"📈 [{found_count}] اصطياد فوري: {alert['exchange']} | {alert['symbol']}")
+        
+        # توليد الصورة وإرسالها فوراً
+        chart_image = generate_chart_image(alert['symbol'])
+        for chat_id in CHAT_IDS:
+            if chart_image: send_telegram_photo(chart_image, alert['text'], chat_id)
+            else: send_telegram(alert['text'])
+        
+        # حفظ في الذاكرة فوراً
+        cache[key] = now.isoformat() 
+        save_cache(cache)
 
     if found_count == 0:
-        print("ℹ️ لا توجد إشارات جديدة في هذه الدورة.")
+        print("ℹ️ لا توجد إشارات جديدة في Binance حالياً.")
         if EVENT_NAME == "workflow_dispatch":
-            send_telegram("✅ <b>صائد الحيتان يعمل!</b>\nالسوق هادئ حالياً.")
+            send_telegram("✅ <b>صائد الحيتان (Binance) يعمل!</b>\nالسوق هادئ حالياً.")
     else:
-        print(f"✅ انتهى التشغيل. تم إرسال {found_count} إشارة.")
+        print(f"✅ انتهى التشغيل. تم إرسال {found_count} إشارة من Binance.")
 
 if __name__ == "__main__":
     main()
