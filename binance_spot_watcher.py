@@ -14,14 +14,16 @@ SPOT_BASES = [
     "https://api.binance.com",
 ]
 
-MIN_QUOTE_VOLUME = 10_000_000     # حد أدنى للسيولة في السبوت (10M USDT)
-TOP_N_FOR_DEEP_CHECK = 30         # عدد العملات الأعلى سيولة لفحص عدد أوامر الشراء والبيع
-IMBALANCE_ALERT_PCT = 12.0        # تنبيه إذا تجاوز فرق الشراء/البيع 12% عن 50%
-MIN_LIQUIDITY_JUMP = 500_000      # تنبيه إذا تغيرت السيولة مقارنة بالمسح السابق بمقدار >= 500K USDT
-COOLDOWN_SECONDS = 1800           # منع تكرار إرسال تنبيه نفس العملة خلال 30 دقيقة
+MIN_24H_QUOTE_VOLUME = 10_000_000   # فلتر مبدئي لاختيار العملات النشطة فقط (24h)
+TOP_N_FOR_DEEP_CHECK = 30           # عدد العملات الأعلى نشاطاً للفحص اللحظي
+AGG_TRADES_LIMIT = 1000             # عدد الصفقات المجمعة الأخيرة لكل عملة لقياس السيولة اللحظية
+LOOKBACK_SECONDS = 900              # نافذة زمنية لحظية (آخر 15 دقيقة بالمللي ثانية عند الفلترة بالزمن)
+MIN_LIVE_USDT_FLOW = 150_000        # حد أدنى لصافي أو إجمالي السيولة اللحظية (USDT) لإرسال تنبيه
+IMBALANCE_ALERT_PCT = 12.0          # تنبيه إذا تجاوز فرق الشراء/البيع 12% عن 50%
+COOLDOWN_SECONDS = 1800             # منع تكرار إرسال تنبيه نفس العملة خلال 30 دقيقة
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 BinanceSpotWatcher/1.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 BinanceSpotWatcher/1.1"})
 
 
 def spot_get(path: str, params: dict | None = None, timeout: int = 15) -> requests.Response:
@@ -88,69 +90,93 @@ def send_telegram(text: str) -> bool:
     return sent_any
 
 
-def fetch_spot_tickers() -> list[dict]:
+def fetch_active_spot_tickers() -> list[dict]:
     res = spot_get("/api/v3/ticker/24hr", timeout=20)
     raw = res.json()
     usdt_pairs = [
         item for item in raw
         if isinstance(item, dict)
         and str(item.get("symbol", "")).endswith("USDT")
-        and float(item.get("quoteVolume", 0.0) or 0.0) >= MIN_QUOTE_VOLUME
+        and float(item.get("quoteVolume", 0.0) or 0.0) >= MIN_24H_QUOTE_VOLUME
     ]
     usdt_pairs.sort(key=lambda x: float(x.get("quoteVolume", 0.0) or 0.0), reverse=True)
     return usdt_pairs
 
 
-def fetch_spot_buy_sell_counts(symbol: str, limit: int = 500) -> tuple[int, int]:
-    buy_count = 0
-    sell_count = 0
-    try:
-        res = spot_get("/api/v3/aggTrades", params={"symbol": symbol, "limit": limit}, timeout=10)
-        trades = res.json()
-        for t in trades:
-            if t.get("m") is True:
-                sell_count += 1
-            else:
-                buy_count += 1
-    except Exception:
-        pass
-    return buy_count, sell_count
-
-
-def analyze_spot_symbol(ticker: dict, prev_state: dict) -> dict | None:
+def analyze_live_spot_flow(ticker: dict, now_sec: float) -> dict | None:
     symbol = ticker["symbol"]
     last_price = float(ticker.get("lastPrice", 0.0) or 0.0)
     price_pct = float(ticker.get("priceChangePercent", 0.0) or 0.0)
-    quote_vol = float(ticker.get("quoteVolume", 0.0) or 0.0)
 
-    buy_orders, sell_orders = fetch_spot_buy_sell_counts(symbol, limit=500)
-    total_orders = buy_orders + sell_orders
-    if total_orders == 0:
+    try:
+        res = spot_get(
+            "/api/v3/aggTrades",
+            params={"symbol": symbol, "limit": AGG_TRADES_LIMIT},
+            timeout=12,
+        )
+        trades = res.json()
+    except Exception:
         return None
 
-    buy_pct = buy_orders / total_orders * 100.0
-    sell_pct = sell_orders / total_orders * 100.0
+    if not isinstance(trades, list) or not trades:
+        return None
 
-    prev_vol = prev_state.get("quote_vol")
-    vol_diff = (quote_vol - prev_vol) if (prev_vol is not None) else 0.0
+    cutoff_ms = int((now_sec - LOOKBACK_SECONDS) * 1000)
 
-    if vol_diff > 0 and buy_orders > sell_orders:
-        flow_direction = "🟢 تدفق سيولة شرائية في السبوت"
-    elif vol_diff > 0 and sell_orders > buy_orders:
-        flow_direction = "🔴 تدفق سيولة بيعية / تصريف في السبوت"
-    elif buy_orders > sell_orders:
-        flow_direction = "🟢 غلبة أوامر الشراء"
-    elif sell_orders > buy_orders:
-        flow_direction = "🔴 غلبة أوامر البيع"
+    # نحاول أولاً حصر الصفقات ضمن النافذة الزمنية اللحظية (آخر 15 دقيقة)
+    recent_trades = [t for t in trades if int(t.get("T", 0) or 0) >= cutoff_ms]
+    # إذا كانت العملة قليلة الصفقات بحيث لا تغطي 15 دقيقة ضمن 1000 صفقة، نستخدم الصفقات المتاحة في الدفعة
+    target_trades = recent_trades if len(recent_trades) >= 10 else trades
+
+    buy_orders = 0
+    sell_orders = 0
+    buy_usdt = 0.0
+    sell_usdt = 0.0
+
+    for t in target_trades:
+        try:
+            price = float(t.get("p", 0.0) or 0.0)
+            qty = float(t.get("q", 0.0) or 0.0)
+            usdt_val = price * qty
+            is_buyer_maker = bool(t.get("m"))  # True = صفقة بيع هجومية (Taker Sell)
+
+            if is_buyer_maker:
+                sell_orders += 1
+                sell_usdt += usdt_val
+            else:
+                buy_orders += 1
+                buy_usdt += usdt_val
+        except Exception:
+            continue
+
+    total_orders = buy_orders + sell_orders
+    live_total_usdt = buy_usdt + sell_usdt
+    if total_orders == 0 or live_total_usdt <= 0:
+        return None
+
+    net_usdt = buy_usdt - sell_usdt
+    buy_pct = (buy_orders / total_orders) * 100.0
+    sell_pct = (sell_orders / total_orders) * 100.0
+
+    if net_usdt > 0 and buy_orders >= sell_orders:
+        flow_direction = "🟢 دخول سيولة شرائية لحظية"
+    elif net_usdt < 0 and sell_orders >= buy_orders:
+        flow_direction = "🔴 خروج / تصريف سيولة بيعية لحظية"
+    elif net_usdt > 0:
+        flow_direction = "🟢 صافي سيولة لحظية إيجابي"
+    elif net_usdt < 0:
+        flow_direction = "🔴 صافي سيولة لحظية سلبي"
     else:
-        flow_direction = "⚖️ توازن بين الشراء والبيع"
+        flow_direction = "⚖️ تعادل لحظي"
 
     return {
         "symbol": symbol,
         "last_price": last_price,
         "price_pct": price_pct,
-        "quote_vol": quote_vol,
-        "vol_diff": vol_diff,
+        "live_total_usdt": live_total_usdt,
+        "buy_usdt": buy_usdt,
+        "sell_usdt": sell_usdt,
+        "net_usdt": net_usdt,
         "buy_orders": buy_orders,
         "sell_orders": sell_orders,
         "buy_pct": buy_pct,
@@ -160,18 +186,18 @@ def analyze_spot_symbol(ticker: dict, prev_state: dict) -> dict | None:
 
 
 def main():
-    print("📡 بدء مراقبة سوق السبوت الكامل على بينانس...")
+    print("📡 بدء مراقبة السيولة اللحظية في سوق السبوت على بينانس...")
     cache = load_cache()
     now = time.time()
 
     try:
-        tickers = fetch_spot_tickers()
+        tickers = fetch_active_spot_tickers()
     except Exception as e:
-        print(f"❌ تعذر جلب بيانات السبوت من بينانس: {e}")
+        print(f"❌ تعذر جلب قائمة عملات السبوت من بينانس: {e}")
         return
 
     if not tickers:
-        print("ℹ️ لا توجد عملات سبوت مطابقة للحد الأدنى للسيولة حالياً.")
+        print("ℹ️ لا توجد عملات سبوت نشطة مطابقة للحد الأدنى حالياً.")
         return
 
     candidates = tickers[:TOP_N_FOR_DEEP_CHECK]
@@ -179,7 +205,7 @@ def main():
 
     with ThreadPoolExecutor(max_workers=6) as executor:
         futures = {
-            executor.submit(analyze_spot_symbol, t, cache.get(t["symbol"], {})): t["symbol"]
+            executor.submit(analyze_live_spot_flow, t, now): t["symbol"]
             for t in candidates
         }
         for fut in as_completed(futures):
@@ -188,7 +214,7 @@ def main():
                 results.append(res)
 
     results.sort(
-        key=lambda x: (abs(x["buy_pct"] - 50.0), abs(x["vol_diff"])),
+        key=lambda x: (abs(x["net_usdt"]), abs(x["buy_pct"] - 50.0)),
         reverse=True,
     )
 
@@ -199,22 +225,22 @@ def main():
         last_alert_ts = prev.get("last_alert_ts", 0)
 
         cache[sym] = {
-            "quote_vol": item["quote_vol"],
+            "last_net_usdt": item["net_usdt"],
             "last_alert_ts": last_alert_ts,
         }
 
+        has_live_liquidity = abs(item["net_usdt"]) >= MIN_LIVE_USDT_FLOW
         has_strong_order_flow = abs(item["buy_pct"] - 50.0) >= IMBALANCE_ALERT_PCT
-        has_liquidity_jump = abs(item["vol_diff"]) >= MIN_LIQUIDITY_JUMP
 
-        if (has_strong_order_flow or has_liquidity_jump) and (now - last_alert_ts >= COOLDOWN_SECONDS):
-            vol_diff_str = f"{item['vol_diff']:+,.0f} USDT"
+        if (has_live_liquidity or has_strong_order_flow) and (now - last_alert_ts >= COOLDOWN_SECONDS):
             msg = (
-                f"🪙 <b>رادار السبوت • {item['symbol']}</b>\n"
+                f"⚡ <b>سيولة سبوت لحظية • {item['symbol']}</b>\n"
                 f"━━━━━━━━━━━━━━━━━━\n"
-                f"🧭 اتجاه السيولة: <b>{item['flow_direction']}</b>\n"
-                f"💧 سيولة السبوت (24س): <b>{item['quote_vol']:,.0f} USDT</b> ({vol_diff_str})\n"
-                f"🟢 أوامر الشراء: <b>{item['buy_orders']}</b> ({item['buy_pct']:.1f}%)\n"
-                f"🔴 أوامر البيع: <b>{item['sell_orders']}</b> ({item['sell_pct']:.1f}%)\n"
+                f"🧭 الحالة: <b>{item['flow_direction']}</b>\n"
+                f"💧 السيولة اللحظية: <b>{item['live_total_usdt']:,.0f} USDT</b>\n"
+                f"📈 شراء لحظي: <b>{item['buy_usdt']:,.0f} USDT</b> ({item['buy_orders']} أمر | {item['buy_pct']:.1f}%)\n"
+                f"📉 بيع لحظي: <b>{item['sell_usdt']:,.0f} USDT</b> ({item['sell_orders']} أمر | {item['sell_pct']:.1f}%)\n"
+                f"⚖️ صافي التدفق اللحظي: <b>{item['net_usdt']:+,.0f} USDT</b>\n"
                 f"💵 السعر: <b>{item['last_price']}</b> ({item['price_pct']:+.2f}%)"
             )
             if send_telegram(msg):
@@ -223,8 +249,9 @@ def main():
                 time.sleep(1.5)
 
     save_cache(cache)
-    print(f"✅ انتهى فحص السبوت. تم إرسال {alerts_sent} تنبيهات.")
+    print(f"✅ انتهى فحص السيولة اللحظية. تم إرسال {alerts_sent} تنبيهات.")
 
 
 if __name__ == "__main__":
     main()
+            
