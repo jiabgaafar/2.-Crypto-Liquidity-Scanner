@@ -14,14 +14,14 @@ SPOT_BASES = [
     "https://api.binance.com",
 ]
 
-# ⚙️ إعدادات فحص السوق الكامل
-MIN_24H_VOLUME = 1_000_000        # نفحص فقط العملات التي حجم تداولها اليومي أكبر من مليون دولار (لتجنب العملات الميتة)
-MIN_LIVE_VOLUME = 20_000          # الحد الأدنى لسيولة الدقيقة الحالية (20 ألف دولار)
-VOL_SPIKE_MULTIPLIER = 3.0        # يجب أن تكون السيولة الحالية 3 أضعاف المتوسط الطبيعي
-COOLDOWN_SECONDS = 900            # منع تكرار نفس العملة لمدة 15 دقيقة
+# ⚙️ إعدادات التجربة (حساسية عالية جداً)
+MIN_24H_VOLUME = 1_000_000        
+MIN_LIVE_VOLUME = 2_000           # 🔴 تم تخفيضها إلى 2000 دولار للتجربة
+VOL_SPIKE_MULTIPLIER = 1.2        # 🔴 تم تخفيضها إلى 1.2x للتجربة
+COOLDOWN_SECONDS = 900            
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 BinanceSpotWatcher/5.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 BinanceSpotWatcher/6.0"})
 
 def spot_get(path: str, params: dict | None = None, timeout: int = 15) -> requests.Response:
     last_err = None
@@ -29,7 +29,7 @@ def spot_get(path: str, params: dict | None = None, timeout: int = 15) -> reques
         try:
             res = session.get(f"{base}{path}", params=params, timeout=timeout)
             if res.status_code == 451 or res.status_code == 429:
-                continue # تجاوز الحظر أو الخطأ وجرب الرابط الآخر
+                continue 
             res.raise_for_status()
             return res
         except Exception as e:
@@ -52,56 +52,42 @@ def save_cache(cache: dict) -> None:
         json.dump(cache, f, ensure_ascii=False, indent=2)
 
 def send_telegram(message):
-    if not BOT_TOKEN or not CHAT_IDS: 
-        print("⚠️ تحذير: BOT_TOKEN أو CHAT_ID غير مضبوط.")
-        return False
-    
+    if not BOT_TOKEN or not CHAT_IDS: return False
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
     success = False
-    
     for chat_id in CHAT_IDS:
         try:
             payload = {"chat_id": chat_id, "text": message, "parse_mode": "HTML", "disable_web_page_preview": True}
             res = session.post(url, json=payload, timeout=15)
             res_json = res.json()
-            
             if res_json.get("ok"):
                 print(f"✅ تم إرسال التنبيه إلى: {chat_id}")
                 success = True
             else:
                 print(f"❌ فشل الإرسال إلى {chat_id}: {res_json.get('description')}")
-            
             if res.status_code == 429:
                 retry_after = res_json.get("parameters", {}).get("retry_after", 5)
                 time.sleep(retry_after)
                 session.post(url, json=payload, timeout=15)
-                
         except Exception as e: 
             print(f"❌ خطأ في الاتصال لـ {chat_id}: {e}")
-        
         time.sleep(1.5)
-        
     return success
 
 def fetch_all_spot_tickers() -> list[dict]:
     res = spot_get("/api/v3/ticker/24hr", timeout=20)
     raw = res.json()
-    
-    # جلب جميع العملات التي تتداول مقابل USDT
     usdt_pairs = [
         item for item in raw
         if isinstance(item, dict)
         and str(item.get("symbol", "")).endswith("USDT")
         and float(item.get("quoteVolume", 0.0) or 0.0) >= MIN_24H_VOLUME
     ]
-    
-    # ترتيبها حسب السيولة (الأعلى أولاً) - لكننا سنفحصها كلها
     usdt_pairs.sort(key=lambda x: float(x.get("quoteVolume", 0.0) or 0.0), reverse=True)
     return usdt_pairs
 
 def check_live_spike(symbol: str) -> dict | None:
     try:
-        # جلب 20 شمعة دقيقة (الدقيقة الأخيرة هي الحالية المفتوحة)
         res = spot_get("/api/v3/klines", params={"symbol": symbol, "interval": "1m", "limit": 20}, timeout=10)
         klines = res.json()
         if not klines or len(klines) < 20:
@@ -120,7 +106,9 @@ def check_live_spike(symbol: str) -> dict | None:
         
         vol_mult = live_vol / avg_vol
         
+        # 🔴 طباعة كل عملة تمر للتأكد من قراءة البيانات
         if vol_mult >= VOL_SPIKE_MULTIPLIER:
+            print(f"🚨 إشارة! {symbol} | سيولة: ${live_vol:,.0f} | مضاعف: {vol_mult:.1f}x")
             buy_vol = float(current_candle[10])
             sell_vol = live_vol - buy_vol
             
@@ -142,12 +130,14 @@ def check_live_spike(symbol: str) -> dict | None:
                 "price": price,
                 "price_change": price_change
             }
-    except Exception:
+    except Exception as e:
+        # 🔴 طباعة الخطأ بدلاً من كتمه
+        # print(f"خطأ في {symbol}: {e}") 
         pass
     return None
 
 def main():
-    print("🌍 بدء فحص السوق الكامل (السيولة اللحظية)...")
+    print("🌍 بدء فحص السوق الكامل (نسخة الحساسية العالية)...")
     cache = load_cache()
     now = time.time()
 
@@ -157,25 +147,16 @@ def main():
         print(f"❌ تعذر جلب بيانات السبوت: {e}")
         return
 
-    if not tickers:
-        print("ℹ️ لا توجد عملات سبوت مطابقة للحد الأدنى للسيولة.")
-        return
-
     print(f"🔍 جاري فحص {len(tickers)} عملة نشطة في السوق...")
     
-    # 🔴 فحص كل العملات (وليس فقط 50)
-    candidates = tickers
     results = []
-
-    # رفعنا عدد العمال إلى 25 لإنهاء الفحص بسرعة دون حظر
     with ThreadPoolExecutor(max_workers=25) as executor:
-        futures = {executor.submit(check_live_spike, t["symbol"]): t["symbol"] for t in candidates}
+        futures = {executor.submit(check_live_spike, t["symbol"]): t["symbol"] for t in tickers}
         for fut in as_completed(futures):
             res = fut.result()
             if res:
                 results.append(res)
 
-    # ترتيب النتائج (الأقوى انفجاراً أولاً)
     results.sort(key=lambda x: x["vol_mult"], reverse=True)
 
     alerts_sent = 0
@@ -201,11 +182,10 @@ def main():
             if send_telegram(msg):
                 if sym not in cache: cache[sym] = {}
                 cache[sym]["last_alert_ts"] = now
-                cache[sym]["quote_vol"] = item["live_vol"]
                 alerts_sent += 1
 
     save_cache(cache)
-    print(f"✅ انتهى فحص السوق بالكامل. تم إرسال {alerts_sent} تنبيهات.")
+    print(f"✅ انتهى الفحص. تم إرسال {alerts_sent} تنبيهات.")
 
 if __name__ == "__main__":
     main()
