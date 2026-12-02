@@ -4,8 +4,21 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
 
-BOT_TOKEN = (os.getenv("BINANCE_SPOT_BOT_TOKEN") or os.getenv("BOT_TOKEN") or "").strip()
-CHAT_ID = (os.getenv("BINANCE_SPOT_CHAT_ID") or os.getenv("CHAT_ID") or "").strip()
+BOT_TOKEN = (
+    os.getenv("WHALE_BOT_TOKEN")
+    or os.getenv("BINANCE_SPOT_BOT_TOKEN")
+    or os.getenv("BOT_TOKEN")
+    or ""
+).strip()
+
+RAW_CHAT_IDS = (
+    os.getenv("WHALE_CHAT_ID")
+    or os.getenv("BINANCE_SPOT_CHAT_ID")
+    or os.getenv("CHAT_ID")
+    or ""
+).strip()
+
+CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
 CACHE_FILE = "spot_market_cache.json"
 
 SPOT_BASES = [
@@ -56,29 +69,35 @@ def save_cache(cache: dict) -> None:
 
 
 def send_telegram(text: str) -> bool:
-    if not BOT_TOKEN or not CHAT_ID:
-        print("⚠️ تحذير: BINANCE_SPOT_BOT_TOKEN أو BINANCE_SPOT_CHAT_ID غير مضبوط.")
+    if not BOT_TOKEN or not CHAT_IDS:
+        print("⚠️ تحذير: WHALE_BOT_TOKEN أو WHALE_CHAT_ID غير مضبوط.")
         return False
+
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-    try:
-        res = session.post(
-            url,
-            json={
-                "chat_id": CHAT_ID,
-                "text": text,
-                "parse_mode": "HTML",
-                "disable_web_page_preview": True,
-            },
-            timeout=15,
-        )
-        data = res.json()
-        if data.get("ok"):
-            return True
-        print(f"❌ فشل الإرسال لتليجرام: {data.get('description')}")
-        return False
-    except Exception as e:
-        print(f"❌ خطأ أثناء الإرسال لتليجرام: {e}")
-        return False
+    sent_any = False
+
+    for cid in CHAT_IDS:
+        try:
+            res = session.post(
+                url,
+                json={
+                    "chat_id": cid,
+                    "text": text,
+                    "parse_mode": "HTML",
+                    "disable_web_page_preview": True,
+                },
+                timeout=15,
+            )
+            data = res.json()
+            if data.get("ok"):
+                sent_any = True
+            else:
+                print(f"❌ فشل الإرسال إلى {cid}: {data.get('description')}")
+        except Exception as e:
+            print(f"❌ خطأ أثناء الإرسال إلى {cid}: {e}")
+        time.sleep(0.5)
+
+    return sent_any
 
 
 def fetch_spot_tickers() -> list[dict]:
