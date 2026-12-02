@@ -5,7 +5,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-CHAT_ID = os.getenv("CHAT_ID", "").strip()
+RAW_CHAT_ID = os.getenv("CHAT_ID", "").strip()
+CHAT_IDS = [cid.strip() for cid in RAW_CHAT_ID.split(",") if cid.strip()]
 CACHE_FILE = "spot_market_cache.json"
 
 SPOT_BASES = [
@@ -56,30 +57,35 @@ def save_cache(cache: dict) -> None:
 
 
 def send_telegram(text: str) -> bool:
-    if not BOT_TOKEN or not CHAT_ID:
+    if not BOT_TOKEN or not CHAT_IDS:
         print("⚠️ تحذير: BOT_TOKEN أو CHAT_ID غير مضبوط.")
         return False
 
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-    try:
-        res = session.post(
-            url,
-            json={
-                "chat_id": CHAT_ID,
-                "text": text,
-                "parse_mode": "HTML",
-                "disable_web_page_preview": True,
-            },
-            timeout=15,
-        )
-        data = res.json()
-        if data.get("ok"):
-            return True
-        print(f"❌ فشل الإرسال لتليجرام: {data.get('description')}")
-        return False
-    except Exception as e:
-        print(f"❌ خطأ أثناء الإرسال لتليجرام: {e}")
-        return False
+    sent_any = False
+
+    for cid in CHAT_IDS:
+        try:
+            res = session.post(
+                url,
+                json={
+                    "chat_id": cid,
+                    "text": text,
+                    "parse_mode": "HTML",
+                    "disable_web_page_preview": True,
+                },
+                timeout=15,
+            )
+            data = res.json()
+            if data.get("ok"):
+                sent_any = True
+            else:
+                print(f"❌ فشل الإرسال إلى {cid}: {data.get('description')}")
+        except Exception as e:
+            print(f"❌ خطأ أثناء الإرسال إلى {cid}: {e}")
+        time.sleep(0.5)
+
+    return sent_any
 
 
 def fetch_spot_tickers() -> list[dict]:
