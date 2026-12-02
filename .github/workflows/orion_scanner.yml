@@ -2,7 +2,7 @@ name: Orion Terminal Radar
 
 on:
   schedule:
-    - cron: '*/15 * * * *'
+    - cron: '5,20,35,50 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -25,6 +25,6 @@ jobs:
 
       - name: Run Orion Scanner
         env:
-          BOT_TOKEN: ${{ secrets.ORION_BOT_TOKEN }}
-          CHAT_ID: ${{ secrets.ORION_CHAT_ID }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
         run: python orion_scanner.py
