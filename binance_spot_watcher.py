@@ -8,7 +8,11 @@ BOT_TOKEN = (os.getenv("BINANCE_SPOT_BOT_TOKEN") or os.getenv("BOT_TOKEN") or ""
 CHAT_ID = (os.getenv("BINANCE_SPOT_CHAT_ID") or os.getenv("CHAT_ID") or "").strip()
 CACHE_FILE = "spot_market_cache.json"
 
-SPOT_BASE = "https://api.binance.com"
+SPOT_BASES = [
+    "https://data-api.binance.vision",
+    "https://api.binance.com",
+]
+
 MIN_QUOTE_VOLUME = 10_000_000     # حد أدنى للسيولة في السبوت (10M USDT)
 TOP_N_FOR_DEEP_CHECK = 30         # عدد العملات الأعلى سيولة لفحص عدد أوامر الشراء والبيع
 IMBALANCE_ALERT_PCT = 12.0        # تنبيه إذا تجاوز فرق الشراء/البيع 12% عن 50%
@@ -17,6 +21,22 @@ COOLDOWN_SECONDS = 1800           # منع تكرار إرسال تنبيه نف
 
 session = requests.Session()
 session.headers.update({"User-Agent": "Mozilla/5.0 BinanceSpotWatcher/1.0"})
+
+
+def spot_get(path: str, params: dict | None = None, timeout: int = 15) -> requests.Response:
+    last_err = None
+    for base in SPOT_BASES:
+        try:
+            res = session.get(f"{base}{path}", params=params, timeout=timeout)
+            if res.status_code == 451:
+                last_err = requests.HTTPError(f"451 from {base}", response=res)
+                continue
+            res.raise_for_status()
+            return res
+        except Exception as e:
+            last_err = e
+            continue
+    raise last_err if last_err else RuntimeError("تعذر الوصول لنطاقات السبوت")
 
 
 def load_cache() -> dict:
@@ -62,8 +82,7 @@ def send_telegram(text: str) -> bool:
 
 
 def fetch_spot_tickers() -> list[dict]:
-    res = session.get(f"{SPOT_BASE}/api/v3/ticker/24hr", timeout=20)
-    res.raise_for_status()
+    res = spot_get("/api/v3/ticker/24hr", timeout=20)
     raw = res.json()
     usdt_pairs = [
         item for item in raw
@@ -76,26 +95,16 @@ def fetch_spot_tickers() -> list[dict]:
 
 
 def fetch_spot_buy_sell_counts(symbol: str, limit: int = 500) -> tuple[int, int]:
-    """
-    يحسب عدد الصفقات المبادِرة للشراء مقابل البيع في السبوت من /api/v3/aggTrades.
-    m == True: البائع هو المبادر (ضغط بيع).
-    m == False: المشتري هو المبادر (ضغط شراء).
-    """
     buy_count = 0
     sell_count = 0
     try:
-        res = session.get(
-            f"{SPOT_BASE}/api/v3/aggTrades",
-            params={"symbol": symbol, "limit": limit},
-            timeout=10,
-        )
-        if res.status_code == 200:
-            trades = res.json()
-            for t in trades:
-                if t.get("m") is True:
-                    sell_count += 1
-                else:
-                    buy_count += 1
+        res = spot_get("/api/v3/aggTrades", params={"symbol": symbol, "limit": limit}, timeout=10)
+        trades = res.json()
+        for t in trades:
+            if t.get("m") is True:
+                sell_count += 1
+            else:
+                buy_count += 1
     except Exception:
         pass
     return buy_count, sell_count
