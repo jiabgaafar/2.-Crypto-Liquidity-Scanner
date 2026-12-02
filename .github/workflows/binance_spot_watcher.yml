@@ -25,6 +25,8 @@ jobs:
 
       - name: Run Binance Spot Watcher
         env:
+          WHALE_BOT_TOKEN: ${{ secrets.WHALE_BOT_TOKEN }}
+          WHALE_CHAT_ID: ${{ secrets.WHALE_CHAT_ID }}
           BINANCE_SPOT_BOT_TOKEN: ${{ secrets.BINANCE_SPOT_BOT_TOKEN }}
           BINANCE_SPOT_CHAT_ID: ${{ secrets.BINANCE_SPOT_CHAT_ID }}
         run: python binance_spot_watcher.py
