@@ -14,14 +14,17 @@ SPOT_BASES = [
     "https://api.binance.com",
 ]
 
-# ⚙️ إعدادات التجربة (حساسية عالية جداً)
+# ⚙️ إعدادات التأكيد الصارمة
 MIN_24H_VOLUME = 1_000_000        
-MIN_LIVE_VOLUME = 2_000           # 🔴 تم تخفيضها إلى 2000 دولار للتجربة
-VOL_SPIKE_MULTIPLIER = 1.2        # 🔴 تم تخفيضها إلى 1.2x للتجربة
+MIN_LIVE_VOLUME = 20_000           # سيولة الدقيقة يجب أن تتجاوز 20 ألف دولار
+VOL_SPIKE_MULTIPLIER = 3.0         # سيولة الدقيقة 3 أضعاف المتوسط
+MIN_DOMINANCE_PCT = 60.0           # نسبة الشراء أو البيع يجب أن تتجاوز 60%
 COOLDOWN_SECONDS = 900            
 
+STABLE_COINS = {"USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDE", "USDP", "USDD", "EUR"}
+
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 BinanceSpotWatcher/6.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 BinanceSpotWatcher/8.0"})
 
 def spot_get(path: str, params: dict | None = None, timeout: int = 15) -> requests.Response:
     last_err = None
@@ -61,7 +64,7 @@ def send_telegram(message):
             res = session.post(url, json=payload, timeout=15)
             res_json = res.json()
             if res_json.get("ok"):
-                print(f"✅ تم إرسال التنبيه إلى: {chat_id}")
+                print(f"✅ تم الإرسال إلى: {chat_id}")
                 success = True
             else:
                 print(f"❌ فشل الإرسال إلى {chat_id}: {res_json.get('description')}")
@@ -70,88 +73,119 @@ def send_telegram(message):
                 time.sleep(retry_after)
                 session.post(url, json=payload, timeout=15)
         except Exception as e: 
-            print(f"❌ خطأ في الاتصال لـ {chat_id}: {e}")
+            print(f"❌ خطأ في الاتصال: {e}")
         time.sleep(1.5)
     return success
 
 def fetch_all_spot_tickers() -> list[dict]:
     res = spot_get("/api/v3/ticker/24hr", timeout=20)
     raw = res.json()
-    usdt_pairs = [
-        item for item in raw
-        if isinstance(item, dict)
-        and str(item.get("symbol", "")).endswith("USDT")
-        and float(item.get("quoteVolume", 0.0) or 0.0) >= MIN_24H_VOLUME
-    ]
+    usdt_pairs = []
+    
+    for item in raw:
+        if not isinstance(item, dict): continue
+        sym = str(item.get("symbol", ""))
+        if not sym.endswith("USDT"): continue
+        
+        base_coin = sym.replace("USDT", "")
+        if base_coin in STABLE_COINS: continue
+        
+        if float(item.get("quoteVolume", 0.0) or 0.0) >= MIN_24H_VOLUME:
+            usdt_pairs.append(item)
+            
     usdt_pairs.sort(key=lambda x: float(x.get("quoteVolume", 0.0) or 0.0), reverse=True)
     return usdt_pairs
 
-def check_live_spike(symbol: str) -> dict | None:
+def check_confirmed_spike(symbol: str) -> dict | None:
     try:
-        res = spot_get("/api/v3/klines", params={"symbol": symbol, "interval": "1m", "limit": 20}, timeout=10)
-        klines = res.json()
-        if not klines or len(klines) < 20:
+        res_1m = spot_get("/api/v3/klines", params={"symbol": symbol, "interval": "1m", "limit": 20}, timeout=10)
+        klines_1m = res_1m.json()
+        
+        res_5m = spot_get("/api/v3/klines", params={"symbol": symbol, "interval": "5m", "limit": 12}, timeout=10)
+        klines_5m = res_5m.json()
+
+        if not klines_1m or len(klines_1m) < 20 or not klines_5m or len(klines_5m) < 12:
             return None
         
-        current_candle = klines[-1]
-        previous_candles = klines[:-1]
+        current_1m = klines_1m[-1]
+        previous_1m = klines_1m[:-1]
         
-        live_vol = float(current_candle[7])
-        
+        live_vol = float(current_1m[7])
         if live_vol < MIN_LIVE_VOLUME:
             return None
             
-        avg_vol = sum(float(c[7]) for c in previous_candles) / len(previous_candles)
-        if avg_vol == 0: avg_vol = 1.0
+        avg_vol_1m = sum(float(c[7]) for c in previous_1m) / len(previous_1m)
+        if avg_vol_1m == 0: avg_vol_1m = 1.0
+        vol_mult = live_vol / avg_vol_1m
         
-        vol_mult = live_vol / avg_vol
+        if vol_mult < VOL_SPIKE_MULTIPLIER:
+            return None
+            
+        buy_vol = float(current_1m[10])
+        sell_vol = live_vol - buy_vol
+        buy_pct = (buy_vol / live_vol) * 100
+        sell_pct = 100 - buy_pct
+
+        current_price = float(current_1m[4])
         
-        # 🔴 طباعة كل عملة تمر للتأكد من قراءة البيانات
-        if vol_mult >= VOL_SPIKE_MULTIPLIER:
-            print(f"🚨 إشارة! {symbol} | سيولة: ${live_vol:,.0f} | مضاعف: {vol_mult:.1f}x")
-            buy_vol = float(current_candle[10])
-            sell_vol = live_vol - buy_vol
-            
-            buy_pct = (buy_vol / live_vol) * 100
-            sell_pct = 100 - buy_pct
-            
-            price = float(current_candle[4])
-            open_price = float(current_candle[1])
-            price_change = ((price - open_price) / open_price) * 100 if open_price > 0 else 0
-            
-            return {
-                "symbol": symbol,
-                "live_vol": live_vol,
-                "vol_mult": vol_mult,
-                "buy_vol": buy_vol,
-                "sell_vol": sell_vol,
-                "buy_pct": buy_pct,
-                "sell_pct": sell_pct,
-                "price": price,
-                "price_change": price_change
-            }
-    except Exception as e:
-        # 🔴 طباعة الخطأ بدلاً من كتمه
-        # print(f"خطأ في {symbol}: {e}") 
+        highest_price_20m = max(float(c[2]) for c in previous_1m)
+        lowest_price_20m = min(float(c[3]) for c in previous_1m)
+        
+        current_5m = klines_5m[-1]
+        open_5m = float(current_5m[1])
+        close_5m = float(current_5m[4])
+        
+        signal_type = None
+        
+        # 🟢 حالة الشراء
+        if buy_pct >= MIN_DOMINANCE_PCT:
+            if current_price >= highest_price_20m and close_5m >= open_5m:
+                signal_type = "BUY"
+                
+        # 🔴 حالة التصريف
+        elif sell_pct >= MIN_DOMINANCE_PCT:
+            if current_price <= lowest_price_20m and close_5m < open_5m:
+                signal_type = "SELL"
+                
+        if not signal_type:
+            return None
+
+        price_change = ((current_price - open_5m) / open_5m) * 100 if open_5m > 0 else 0
+
+        return {
+            "symbol": symbol,
+            "live_vol": live_vol,
+            "vol_mult": vol_mult,
+            "buy_pct": buy_pct,
+            "sell_pct": sell_pct,
+            "buy_vol": buy_vol,
+            "sell_vol": sell_vol,
+            "price": current_price,
+            "price_change": price_change,
+            "highest_20m": highest_price_20m,
+            "lowest_20m": lowest_price_20m,
+            "signal_type": signal_type
+        }
+    except Exception:
         pass
     return None
 
 def main():
-    print("🌍 بدء فحص السوق الكامل (نسخة الحساسية العالية)...")
+    print("🌍 بدء فحص السوق (نظام التأكيد المتعدد - شراء وتصريف)...")
     cache = load_cache()
     now = time.time()
 
     try:
         tickers = fetch_all_spot_tickers()
     except Exception as e:
-        print(f"❌ تعذر جلب بيانات السبوت: {e}")
+        print(f"❌ تعذر جلب البيانات: {e}")
         return
 
-    print(f"🔍 جاري فحص {len(tickers)} عملة نشطة في السوق...")
+    print(f"🔍 جاري فحص {len(tickers)} عملة نشطة...")
     
     results = []
-    with ThreadPoolExecutor(max_workers=25) as executor:
-        futures = {executor.submit(check_live_spike, t["symbol"]): t["symbol"] for t in tickers}
+    with ThreadPoolExecutor(max_workers=20) as executor:
+        futures = {executor.submit(check_confirmed_spike, t["symbol"]): t["symbol"] for t in tickers}
         for fut in as_completed(futures):
             res = fut.result()
             if res:
@@ -165,18 +199,32 @@ def main():
         last_alert_ts = cache.get(sym, {}).get("last_alert_ts", 0)
 
         if now - last_alert_ts >= COOLDOWN_SECONDS:
-            icon = "🟢" if item["buy_pct"] >= 50 else "🔴"
-            flow = "دخول سيولة شرائية" if item["buy_pct"] >= 50 else "خروج سيولة بيعية"
             
+            if item["signal_type"] == "BUY":
+                icon = "🚀"
+                title = "إشارة شراء مؤكدة"
+                trend = "📈 اختراق أعلى سعر (20د)"
+                trend_val = item['highest_20m']
+                buy_line = f"🟢 قوة الشراء: <b>{item['buy_pct']:.1f}%</b> (${item['buy_vol']:,.0f})"
+                sell_line = f"🔴 قوة البيع: <b>{item['sell_pct']:.1f}%</b>"
+            else:
+                icon = "🩸"
+                title = "إشارة تصريف مؤكدة"
+                trend = "📉 كسر أدنى سعر (20د)"
+                trend_val = item['lowest_20m']
+                buy_line = f"🟢 قوة الشراء: <b>{item['buy_pct']:.1f}%</b>"
+                sell_line = f"🔴 قوة البيع: <b>{item['sell_pct']:.1f}%</b> (${item['sell_vol']:,.0f})"
+
             msg = (
-                f"🚨 <b>انفجار سيولة لحظي • {sym}</b>\n"
+                f"{icon} <b>{title} • {item['symbol']}</b>\n"
                 f"━━━━━━━━━━━━━━━━━━\n"
-                f"⚡ السيولة (الدقيقة الحالية): <b>${item['live_vol']:,.0f}</b>\n"
-                f"🔥 مضاعف الانفجار: <b>{item['vol_mult']:.1f}x</b> (عن المتوسط)\n"
-                f"{icon} الاتجاه: <b>{flow}</b>\n"
-                f"📊 الشراء: <b>{item['buy_pct']:.1f}%</b> (${item['buy_vol']:,.0f})\n"
-                f"📉 البيع: <b>{item['sell_pct']:.1f}%</b> (${item['sell_vol']:,.0f})\n"
-                f"💵 السعر: <b>{item['price']}</b> ({item['price_change']:+.2f}%)"
+                f"⚡ السيولة اللحظية: <b>${item['live_vol']:,.0f}</b>\n"
+                f"🔥 مضاعف الانفجار: <b>{item['vol_mult']:.1f}x</b>\n"
+                f"💵 السعر الحالي: <b>{item['price']}</b> ({item['price_change']:+.2f}%)\n"
+                f"✅ <b>{trend}:</b> <code>{trend_val}</code>\n"
+                f"{buy_line}\n"
+                f"{sell_line}\n"
+                f"💡 <i>تم التأكيد: اتجاه 5د + اختراق + سيولة عالية.</i>"
             )
             
             if send_telegram(msg):
@@ -185,7 +233,7 @@ def main():
                 alerts_sent += 1
 
     save_cache(cache)
-    print(f"✅ انتهى الفحص. تم إرسال {alerts_sent} تنبيهات.")
+    print(f"✅ انتهى الفحص. تم إرسال {alerts_sent} إشارات مؤكدة.")
 
 if __name__ == "__main__":
     main()
