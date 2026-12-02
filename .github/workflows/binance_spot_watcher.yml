@@ -1,0 +1,30 @@
+name: Binance Spot Watcher
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Install dependencies
+        run: pip install requests
+
+      - name: Run Binance Spot Watcher
+        env:
+          BINANCE_SPOT_BOT_TOKEN: ${{ secrets.BINANCE_SPOT_BOT_TOKEN }}
+          BINANCE_SPOT_CHAT_ID: ${{ secrets.BINANCE_SPOT_CHAT_ID }}
+        run: python binance_spot_watcher.py
