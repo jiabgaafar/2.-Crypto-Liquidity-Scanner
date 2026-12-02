@@ -2,7 +2,7 @@ name: Binance Spot Watcher
 
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "*/15 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -28,3 +28,12 @@ jobs:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
         run: python binance_spot_watcher.py
+
+      # 🔴 خطوة حفظ الذاكرة لمنع تكرار الإشارات
+      - name: Commit and Push Cache
+        run: |
+          git config --global user.name "GitHub Actions Bot"
+          git config --global user.email "actions@github.com"
+          git add spot_market_cache.json
+          git commit -m "Update spot cache [skip ci]" || echo "No changes to commit"
+          git push
