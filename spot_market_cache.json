@@ -1,5 +1,32 @@
 {
   "GOOGLBUSDT": {
     "last_alert_ts": 1796250569.759162
+  },
+  "EULUSDT": {
+    "last_alert_ts": 1796321909.4468641
+  },
+  "VIRTUALUSDT": {
+    "last_alert_ts": 1796321909.4468641
+  },
+  "INITUSDT": {
+    "last_alert_ts": 1796321909.4468641
+  },
+  "SYRUPUSDT": {
+    "last_alert_ts": 1796321909.4468641
+  },
+  "XPLUSDT": {
+    "last_alert_ts": 1796321909.4468641
+  },
+  "TRXUSDT": {
+    "last_alert_ts": 1796321909.4468641
+  },
+  "ALGOUSDT": {
+    "last_alert_ts": 1796321909.4468641
+  },
+  "XLMUSDT": {
+    "last_alert_ts": 1796321909.4468641
+  },
+  "AVAXUSDT": {
+    "last_alert_ts": 1796321909.4468641
   }
 }
