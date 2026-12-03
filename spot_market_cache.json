@@ -34,5 +34,8 @@
   },
   "ONDOUSDT": {
     "last_alert_ts": 1796322146.9252875
+  },
+  "FETUSDT": {
+    "last_alert_ts": 1796323799.644324
   }
 }
