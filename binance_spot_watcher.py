@@ -14,17 +14,17 @@ SPOT_BASES = [
     "https://api.binance.com",
 ]
 
-# ⚙️ إعدادات متوازنة (ترسل إشارات أكثر)
+# ⚙️ الإعدادات المتوازنة (لضمان إشارات مستمرة)
 MIN_24H_VOLUME = 1_000_000        
-MIN_LIVE_VOLUME = 10_000           # تم التخفيض إلى 10 آلاف دولار
-VOL_SPIKE_MULTIPLIER = 2.0         # تم التخفيض إلى ضعفين فقط
-MIN_DOMINANCE_PCT = 55.0           # تم التخفيض إلى 55%
-COOLDOWN_SECONDS = 900             # منع التكرار 15 دقيقة
+MIN_LIVE_VOLUME = 10_000           
+VOL_SPIKE_MULTIPLIER = 2.0         
+MIN_DOMINANCE_PCT = 55.0           
+COOLDOWN_SECONDS = 900             
 
 STABLE_COINS = {"USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDE", "USDP", "USDD", "EUR"}
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 BinanceSpotWatcher/12.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 BinanceSpotWatcher/13.0"})
 
 def spot_get(path: str, params: dict | None = None, timeout: int = 15) -> requests.Response:
     last_err = None
@@ -139,12 +139,12 @@ def check_confirmed_spike(symbol: str) -> dict | None:
         
         signal_type = None
         
-        # 🟢 حالات الصعود (اختراق القمة)
+        # 🟢 حالات الصعود
         if close_price_1m > highest_price_20m and close_5m > open_5m:
             if buy_pct >= MIN_DOMINANCE_PCT:
                 signal_type = "BUY"
                 
-        # 🔴 حالات النزول (كسر القاع)
+        # 🔴 حالات النزول
         elif close_price_1m < lowest_price_20m and close_5m < open_5m:
             if sell_pct >= MIN_DOMINANCE_PCT:
                 signal_type = "SELL"
@@ -170,7 +170,7 @@ def check_confirmed_spike(symbol: str) -> dict | None:
     return None
 
 def main():
-    print("🌍 بدء فحص السوق (نظام الإشعارات المتوازن)...")
+    print("🌍 بدء فحص السوق (نظام الإرسال الفوري)...")
     cache = load_cache()
     now = time.time()
 
@@ -182,52 +182,53 @@ def main():
 
     print(f"🔍 جاري فحص {len(tickers)} عملة نشطة...")
     
-    results = []
+    alerts_sent = 0
+    
+    # 🔴 هنا السحر: نفحص ونرسل في نفس اللحظة
     with ThreadPoolExecutor(max_workers=10) as executor:
         futures = {executor.submit(check_confirmed_spike, t["symbol"]): t["symbol"] for t in tickers}
+        
         for fut in as_completed(futures):
-            res = fut.result()
-            if res:
-                results.append(res)
-
-    results.sort(key=lambda x: x["vol_mult"], reverse=True)
-
-    alerts_sent = 0
-    for item in results:
-        sym = item["symbol"]
-        last_alert_ts = cache.get(sym, {}).get("last_alert_ts", 0)
-
-        if now - last_alert_ts >= COOLDOWN_SECONDS:
+            item = fut.result()
+            if not item: continue
             
-            if item["signal_type"] == "BUY":
-                icon = "🚀"
-                title = "إشارة شراء (اختراق سيولة)"
-                buy_line = f"🟢 قوة الشراء: <b>{item['buy_pct']:.1f}%</b> ({format_money(item['buy_vol'])})"
-                sell_line = f"🔴 قوة البيع: <b>{item['sell_pct']:.1f}%</b>"
-            else:
-                icon = "🩸"
-                title = "إشارة بيع (كسر سيولة)"
-                buy_line = f"🟢 قوة الشراء: <b>{item['buy_pct']:.1f}%</b>"
-                sell_line = f"🔴 قوة البيع: <b>{item['sell_pct']:.1f}%</b> ({format_money(item['sell_vol'])})"
+            sym = item["symbol"]
+            last_alert_ts = cache.get(sym, {}).get("last_alert_ts", 0)
 
-            msg = (
-                f"{icon} <b>{title} • {item['symbol']}</b>\n"
-                f"━━━━━━━━━━━━━━━━━━\n"
-                f"⚡ السيولة (شمعة مغلقة): <b>{format_money(item['live_vol'])}</b>\n"
-                f"🔥 مضاعف الانفجار: <b>{item['vol_mult']:.1f}x</b>\n"
-                f"💵 سعر الإغلاق: <b>{item['price']}</b> ({item['price_change']:+.2f}%)\n"
-                f"{buy_line}\n"
-                f"{sell_line}\n"
-                f"💡 <i>تم التأكيد بإغلاق الشمعة لتجنب الاختراقات الوهمية.</i>"
-            )
-            
-            if send_telegram(msg):
-                if sym not in cache: cache[sym] = {}
-                cache[sym]["last_alert_ts"] = now
-                alerts_sent += 1
+            # التحقق من الذاكرة قبل الإرسال
+            if now - last_alert_ts >= COOLDOWN_SECONDS:
+                
+                if item["signal_type"] == "BUY":
+                    icon = "🚀"
+                    title = "اختراق حقيقي (BUY) مؤكد"
+                    buy_line = f"🟢 قوة الشراء: <b>{item['buy_pct']:.1f}%</b> ({format_money(item['buy_vol'])})"
+                    sell_line = f"🔴 قوة البيع: <b>{item['sell_pct']:.1f}%</b>"
+                else:
+                    icon = "🩸"
+                    title = "كسر حقيقي (SELL) مؤكد"
+                    buy_line = f"🟢 قوة الشراء: <b>{item['buy_pct']:.1f}%</b>"
+                    sell_line = f"🔴 قوة البيع: <b>{item['sell_pct']:.1f}%</b> ({format_money(item['sell_vol'])})"
+
+                msg = (
+                    f"{icon} <b>{title} • {item['symbol']}</b>\n"
+                    f"━━━━━━━━━━━━━━━━━━\n"
+                    f"⚡ السيولة (شمعة مغلقة): <b>{format_money(item['live_vol'])}</b>\n"
+                    f"🔥 مضاعف الانفجار: <b>{item['vol_mult']:.1f}x</b>\n"
+                    f"💵 سعر الإغلاق: <b>{item['price']}</b> ({item['price_change']:+.2f}%)\n"
+                    f"{buy_line}\n"
+                    f"{sell_line}\n"
+                    f"💡 <i>تم التأكيد بإغلاق الشمعة لتجنب الاختراقات الوهمية.</i>"
+                )
+                
+                # إرسال فوري بمجرد أن تتحقق الشروط
+                if send_telegram(msg):
+                    if sym not in cache: cache[sym] = {}
+                    cache[sym]["last_alert_ts"] = now
+                    alerts_sent += 1
+                    save_cache(cache) # حفظ الذاكرة فوراً بعد كل إرسال
 
     save_cache(cache)
-    print(f"✅ انتهى الفحص. تم إرسال {alerts_sent} إشعارات.")
+    print(f"✅ انتهى الفحص. تم إرسال {alerts_sent} إشارات.")
 
 if __name__ == "__main__":
     main()
