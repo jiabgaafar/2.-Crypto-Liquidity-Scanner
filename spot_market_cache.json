@@ -28,5 +28,11 @@
   },
   "AVAXUSDT": {
     "last_alert_ts": 1796321909.4468641
+  },
+  "XRPUSDT": {
+    "last_alert_ts": 1796322146.9252875
+  },
+  "ONDOUSDT": {
+    "last_alert_ts": 1796322146.9252875
   }
 }
