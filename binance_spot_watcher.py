@@ -14,17 +14,17 @@ SPOT_BASES = [
     "https://api.binance.com",
 ]
 
-# ⚙️ الإعدادات
+# ⚙️ إعدادات متوازنة (ترسل إشارات أكثر)
 MIN_24H_VOLUME = 1_000_000        
-MIN_LIVE_VOLUME = 20_000           # سيولة الشمعة المغلقة يجب أن تتجاوز 20 ألف دولار
-VOL_SPIKE_MULTIPLIER = 3.0         # سيولة الشمعة 3 أضعاف متوسط الـ 20 دقيقة
-MIN_DOMINANCE_PCT = 60.0           # نسبة الشراء/البيع تتجاوز 60%
+MIN_LIVE_VOLUME = 10_000           # تم التخفيض إلى 10 آلاف دولار
+VOL_SPIKE_MULTIPLIER = 2.0         # تم التخفيض إلى ضعفين فقط
+MIN_DOMINANCE_PCT = 55.0           # تم التخفيض إلى 55%
 COOLDOWN_SECONDS = 900             # منع التكرار 15 دقيقة
 
 STABLE_COINS = {"USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDE", "USDP", "USDD", "EUR"}
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 BinanceSpotWatcher/9.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 BinanceSpotWatcher/12.0"})
 
 def spot_get(path: str, params: dict | None = None, timeout: int = 15) -> requests.Response:
     last_err = None
@@ -53,6 +53,11 @@ def load_cache() -> dict:
 def save_cache(cache: dict) -> None:
     with open(CACHE_FILE, "w", encoding="utf-8") as f:
         json.dump(cache, f, ensure_ascii=False, indent=2)
+
+def format_money(amount):
+    if amount >= 1_000_000: return f"${amount/1_000_000:.2f}M"
+    if amount >= 1_000: return f"${amount/1_000:.1f}K"
+    return f"${amount:.0f}"
 
 def send_telegram(message):
     if not BOT_TOKEN or not CHAT_IDS: return False
@@ -97,7 +102,6 @@ def fetch_all_spot_tickers() -> list[dict]:
 
 def check_confirmed_spike(symbol: str) -> dict | None:
     try:
-        # جلب الشموع (20 شمعة دقيقة، و12 شمعة 5 دقائق)
         res_1m = spot_get("/api/v3/klines", params={"symbol": symbol, "interval": "1m", "limit": 20}, timeout=10)
         klines_1m = res_1m.json()
         
@@ -107,23 +111,18 @@ def check_confirmed_spike(symbol: str) -> dict | None:
         if not klines_1m or len(klines_1m) < 20 or not klines_5m or len(klines_5m) < 12:
             return None
         
-        # 🔴 الاعتماد على الشمعة المغلقة الأخيرة [-2]
         last_closed_1m = klines_1m[-2]
         previous_1m = klines_1m[:-2]
-        
         last_closed_5m = klines_5m[-2]
         
         live_vol = float(last_closed_1m[7])
-        if live_vol < MIN_LIVE_VOLUME:
-            return None
+        if live_vol < MIN_LIVE_VOLUME: return None
             
-        # حساب متوسط سيولة الـ 18 دقيقة الماضية (بدون الشمعة المغلقة وبدون الجارية)
         avg_vol_1m = sum(float(c[7]) for c in previous_1m) / len(previous_1m)
         if avg_vol_1m == 0: avg_vol_1m = 1.0
         vol_mult = live_vol / avg_vol_1m
         
-        if vol_mult < VOL_SPIKE_MULTIPLIER:
-            return None
+        if vol_mult < VOL_SPIKE_MULTIPLIER: return None
             
         buy_vol = float(last_closed_1m[10])
         sell_vol = live_vol - buy_vol
@@ -132,7 +131,6 @@ def check_confirmed_spike(symbol: str) -> dict | None:
 
         close_price_1m = float(last_closed_1m[4])
         
-        # أعلى قمة وأدنى قاع (Highs & Lows) للشموع الـ 18 السابقة
         highest_price_20m = max(float(c[2]) for c in previous_1m)
         lowest_price_20m = min(float(c[3]) for c in previous_1m)
         
@@ -141,18 +139,17 @@ def check_confirmed_spike(symbol: str) -> dict | None:
         
         signal_type = None
         
-        # 🟢 BUY: يجب أن يغلق فوق أعلى قمة، وشمعة 5m خضراء
-        if buy_pct >= MIN_DOMINANCE_PCT:
-            if close_price_1m > highest_price_20m and close_5m > open_5m:
+        # 🟢 حالات الصعود (اختراق القمة)
+        if close_price_1m > highest_price_20m and close_5m > open_5m:
+            if buy_pct >= MIN_DOMINANCE_PCT:
                 signal_type = "BUY"
                 
-        # 🔴 SELL: يجب أن يغلق تحت أدنى قاع، وشمعة 5m حمراء
-        elif sell_pct >= MIN_DOMINANCE_PCT:
-            if close_price_1m < lowest_price_20m and close_5m < open_5m:
+        # 🔴 حالات النزول (كسر القاع)
+        elif close_price_1m < lowest_price_20m and close_5m < open_5m:
+            if sell_pct >= MIN_DOMINANCE_PCT:
                 signal_type = "SELL"
                 
-        if not signal_type:
-            return None
+        if not signal_type: return None
 
         price_change_5m = ((close_5m - open_5m) / open_5m) * 100 if open_5m > 0 else 0
 
@@ -166,8 +163,6 @@ def check_confirmed_spike(symbol: str) -> dict | None:
             "sell_vol": sell_vol,
             "price": close_price_1m,
             "price_change": price_change_5m,
-            "highest_20m": highest_price_20m,
-            "lowest_20m": lowest_price_20m,
             "signal_type": signal_type
         }
     except Exception:
@@ -175,7 +170,7 @@ def check_confirmed_spike(symbol: str) -> dict | None:
     return None
 
 def main():
-    print("🌍 بدء فحص السوق (نظام التأكيد - الشموع المغلقة)...")
+    print("🌍 بدء فحص السوق (نظام الإشعارات المتوازن)...")
     cache = load_cache()
     now = time.time()
 
@@ -188,7 +183,6 @@ def main():
     print(f"🔍 جاري فحص {len(tickers)} عملة نشطة...")
     
     results = []
-    # 🔴 تقليل عدد العمليات المتزامنة لتجنب حظر السيرفر
     with ThreadPoolExecutor(max_workers=10) as executor:
         futures = {executor.submit(check_confirmed_spike, t["symbol"]): t["symbol"] for t in tickers}
         for fut in as_completed(futures):
@@ -207,26 +201,21 @@ def main():
             
             if item["signal_type"] == "BUY":
                 icon = "🚀"
-                title = "اختراق حقيقي (BUY) مؤكد"
-                trend = "📈 إغلاق أعلى من قمة 20د"
-                trend_val = item['highest_20m']
-                buy_line = f"🟢 قوة الشراء: <b>{item['buy_pct']:.1f}%</b> (${item['buy_vol']:,.0f})"
+                title = "إشارة شراء (اختراق سيولة)"
+                buy_line = f"🟢 قوة الشراء: <b>{item['buy_pct']:.1f}%</b> ({format_money(item['buy_vol'])})"
                 sell_line = f"🔴 قوة البيع: <b>{item['sell_pct']:.1f}%</b>"
             else:
                 icon = "🩸"
-                title = "كسر حقيقي (SELL) مؤكد"
-                trend = "📉 إغلاق أدنى من قاع 20د"
-                trend_val = item['lowest_20m']
+                title = "إشارة بيع (كسر سيولة)"
                 buy_line = f"🟢 قوة الشراء: <b>{item['buy_pct']:.1f}%</b>"
-                sell_line = f"🔴 قوة البيع: <b>{item['sell_pct']:.1f}%</b> (${item['sell_vol']:,.0f})"
+                sell_line = f"🔴 قوة البيع: <b>{item['sell_pct']:.1f}%</b> ({format_money(item['sell_vol'])})"
 
             msg = (
                 f"{icon} <b>{title} • {item['symbol']}</b>\n"
                 f"━━━━━━━━━━━━━━━━━━\n"
-                f"⚡ السيولة (شمعة مغلقة): <b>${item['live_vol']:,.0f}</b>\n"
+                f"⚡ السيولة (شمعة مغلقة): <b>{format_money(item['live_vol'])}</b>\n"
                 f"🔥 مضاعف الانفجار: <b>{item['vol_mult']:.1f}x</b>\n"
                 f"💵 سعر الإغلاق: <b>{item['price']}</b> ({item['price_change']:+.2f}%)\n"
-                f"✅ <b>{trend}:</b> <code>{trend_val}</code>\n"
                 f"{buy_line}\n"
                 f"{sell_line}\n"
                 f"💡 <i>تم التأكيد بإغلاق الشمعة لتجنب الاختراقات الوهمية.</i>"
@@ -238,7 +227,7 @@ def main():
                 alerts_sent += 1
 
     save_cache(cache)
-    print(f"✅ انتهى الفحص. تم إرسال {alerts_sent} إشارات.")
+    print(f"✅ انتهى الفحص. تم إرسال {alerts_sent} إشعارات.")
 
 if __name__ == "__main__":
     main()
