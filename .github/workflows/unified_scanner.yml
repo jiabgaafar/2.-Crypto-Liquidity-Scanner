@@ -2,7 +2,7 @@ name: All-in-One Crypto Scanner
 
 on:
   schedule:
-    - cron: '*/10 * * * *' # يعمل كل 10 دقائق (ليناسب كل الرادارات)
+    - cron: '*/1 * * * *' # يعمل كل 1 دقائق (ليناسب كل الرادارات)
   workflow_dispatch:
 
 permissions:
@@ -13,10 +13,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.10"
 
