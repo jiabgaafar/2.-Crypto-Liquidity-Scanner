@@ -37,5 +37,8 @@
   },
   "FETUSDT": {
     "last_alert_ts": 1796323799.644324
+  },
+  "JSTUSDT": {
+    "last_alert_ts": 1796433038.7683158
   }
 }
