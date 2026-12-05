@@ -21,10 +21,11 @@ BINANCE_SPOT = "https://data-api.binance.vision"
 BINANCE_FUTURES = "https://fapi.binance.com"
 BYBIT_BASE = "https://api.bybit.com"
 
-STABLE_COINS = {"USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDE", "USDP", "USDD", "EUR"}
+# 🔴 تم إضافة USD1 إلى قائمة العملات المستقرة المستبعدة
+STABLE_COINS = {"USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDE", "USDP", "USDD", "EUR", "USD1"}
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 UnifiedScanner/1.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 UnifiedScanner/1.1"})
 
 # ==========================================
 # 🛠️ الدوال المساعدة
@@ -132,6 +133,7 @@ def scan_spot_breakout(cache):
     now = time.time()
     try:
         res = session.get(f"{BINANCE_SPOT}/api/v3/ticker/24hr", timeout=15).json()
+        # تصفية العملات المستقرة (بما فيها USD1 الآن)
         tickers = [t for t in res if t["symbol"].endswith("USDT") and float(t["quoteVolume"]) > 1_000_000 and t["symbol"].replace("USDT","") not in STABLE_COINS]
         tickers.sort(key=lambda x: float(x["quoteVolume"]), reverse=True)
         top_100 = tickers[:100]
@@ -208,7 +210,9 @@ def scan_order_flow(cache):
 
     try:
         tickers = session.get(f"{BINANCE_SPOT}/api/v3/ticker/24hr", timeout=15).json()
-        top_50 = [t["symbol"] for t in sorted([x for x in tickers if x["symbol"].endswith("USDT")], key=lambda x: float(x["quoteVolume"]), reverse=True)[:50]]
+        # تصفية العملات المستقرة هنا أيضاً
+        valid_tickers = [x for x in tickers if x["symbol"].endswith("USDT") and x["symbol"].replace("USDT","") not in STABLE_COINS]
+        top_50 = [t["symbol"] for t in sorted(valid_tickers, key=lambda x: float(x["quoteVolume"]), reverse=True)[:50]]
     except: return
 
     results = {}
