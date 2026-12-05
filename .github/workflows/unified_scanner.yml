@@ -2,7 +2,7 @@ name: All-in-One Crypto Scanner
 
 on:
   schedule:
-    - cron: '*/1 * * * *' # يعمل كل 1 دقائق (ليناسب كل الرادارات)
+    - cron: '*/5 * * * *' # يعمل كل 5 دقائق (ليناسب كل الرادارات)
   workflow_dispatch:
 
 permissions:
