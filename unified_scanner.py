@@ -9,7 +9,7 @@ import pandas as pd
 import mplfinance as mpf
 
 # ==========================================
-# ⚙️ 1. الإعدادات المركزية (Central Config)
+# ⚙️ 1. الإعدادات المركزية
 # ==========================================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 RAW_CHAT_IDS = os.getenv("CHAT_ID", "").strip()
@@ -17,7 +17,7 @@ CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
 CACHE_FILE = "unified_cache.json"
 
 BINANCE_SPOT = "https://data-api.binance.vision"
-BINANCE_FUTURES = "https://fapi.binance.com"
+BYBIT_BASE = "https://api.bybit.com" # استخدمنا Bybit لبيانات المشتقات
 
 BTC_VOL_THRESHOLD = 1_000_000     
 BTC_CHANGE_THRESHOLD = 0.1        
@@ -30,37 +30,28 @@ COOLDOWN_BTC = 900
 COOLDOWN_SPOT = 1800     
 COOLDOWN_FLOW = 600      
 
-# القائمة السوداء للعملات المستقرة المعروفة
 STABLE_COINS = {
     "USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDE", "USDP", "USDD", "EUR", 
     "USD1", "BFUSD", "RWUSD", "PYUSD", "AEUR", "XUSD", "USDJ", "VAI", "FRAX", "RLUSD"
 }
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 UnifiedScanner/3.1 (Enterprise)"})
+session.headers.update({"User-Agent": "Mozilla/5.0 UnifiedScanner/3.2"})
 
 # ==========================================
-# 🛠️ 2. الدوال المساعدة (Utilities)
+# 🛠️ 2. الدوال المساعدة
 # ==========================================
 def log(message, level="INFO"):
-    icons = {"INFO": "ℹ️", "SUCCESS": "✅", "WARNING": "⚠️", "ERROR": "❌", "SCAN": "🔍", "SEND": "📤"}
+    icons = {"INFO": "ℹ️", "SUCCESS": "✅", "WARNING": "⚠️", "ERROR": "❌", "SCAN": "🔍"}
     icon = icons.get(level, "🔹")
     print(f"{icon} [{datetime.utcnow().strftime('%H:%M:%S')}] {message}")
 
-def safe_request(url, params=None, timeout=10, retries=2):
-    for attempt in range(retries + 1):
-        try:
-            res = session.get(url, params=params, timeout=timeout)
-            if res.status_code == 200: return res.json()
-            elif res.status_code == 429: 
-                log(f"تجاوز حد الطلبات، انتظار 5 ثوانٍ...", "WARNING")
-                time.sleep(5)
-            elif res.status_code in [403, 451]: 
-                log(f"الوصول مرفوض للرابط {url}", "ERROR")
-                return None
-        except Exception: pass
-        time.sleep(1)
-    return None
+def safe_request(url, params=None, timeout=10):
+    try:
+        res = session.get(url, params=params, timeout=timeout)
+        if res.status_code == 200: return res.json()
+        return None
+    except: return None
 
 def load_cache():
     if os.path.exists(CACHE_FILE):
@@ -81,19 +72,10 @@ def format_money(amount):
     return f"${amount:.0f}"
 
 def is_dead_or_stable(symbol, price, change_pct):
-    """فلتر ذكي لاستبعاد العملات المستقرة والميتة (بدون استبعاد عملات الدولار)"""
     base = symbol.replace("USDT", "")
-    
-    # 1. استبعاد الأسماء المعروفة
     if base in STABLE_COINS: return True
-    
-    # 2. استبعاد أي اسم ينتهي بـ USD (مثل RLUSD) لأنه غالباً مستقر
     if base.endswith("USD") and base not in ["BTC", "ETH"]: return True
-    
-    # 3. استبعاد العملات الميتة (نسبة التغير اليومي شبه معدومة)
     if abs(change_pct) < 0.05: return True
-    
-    # 🔴 تم إزالة شرط السعر (0.95 - 1.05) لكي لا نستبعد عملات الدولار الحقيقية
     return False
 
 def send_telegram_photo(image_buf, caption):
@@ -144,7 +126,7 @@ def generate_chart(symbol):
     except: return None
 
 # ==========================================
-# 🐋 3. وحدات الفحص (Scanners)
+# 🐋 3. وحدات الفحص
 # ==========================================
 
 def scan_btc(cache):
@@ -171,12 +153,22 @@ def scan_btc(cache):
         cache["BTC_RADAR"] = now
         save_cache(cache)
 
-def fetch_derivatives(symbol):
-    fr_data = safe_request(f"{BINANCE_FUTURES}/fapi/v1/premiumIndex", {"symbol": symbol})
-    oi_data = safe_request(f"{BINANCE_FUTURES}/fapi/v1/openInterest", {"symbol": symbol})
-    funding = float(fr_data.get("lastFundingRate", 0)) * 100 if fr_data else 0
-    oi_val = float(oi_data['openInterest']) if oi_data and 'openInterest' in oi_data else 0
-    return funding, oi_val
+def fetch_derivatives_bybit(symbol):
+    """جلب الفاندنج و OI من Bybit بدلاً من Binance"""
+    try:
+        # جلب الفاندنج
+        fr_url = f"{BYBIT_BASE}/v5/market/funding/history?category=linear&symbol={symbol}&limit=1"
+        fr_res = safe_request(fr_url)
+        funding = float(fr_res['result']['list'][0]['fundingRate']) * 100 if fr_res and fr_res.get('result', {}).get('list') else 0
+        
+        # جلب OI
+        oi_url = f"{BYBIT_BASE}/v5/market/open-interest?category=linear&symbol={symbol}&intervalTime=5min&limit=1"
+        oi_res = safe_request(oi_url)
+        oi_val = float(oi_res['result']['list'][0]['openInterest']) if oi_res and oi_res.get('result', {}).get('list') else 0
+        
+        return funding, oi_val
+    except:
+        return 0, 0
 
 def scan_spot_breakout(cache):
     now = time.time()
@@ -221,7 +213,7 @@ def scan_spot_breakout(cache):
         
         if not signal: return None
 
-        funding, oi_val = fetch_derivatives(sym)
+        funding, oi_val = fetch_derivatives_bybit(sym)
         return {"sym": sym, "type": signal, "price": close_p, "vol": vol, "buy": buy_pct, "funding": funding, "oi_usd": oi_val * close_p}
 
     results = []
@@ -281,10 +273,10 @@ def scan_order_flow(cache):
         save_cache(cache)
 
 # ==========================================
-# 🚀 4. التشغيل الرئيسي (Main)
+# 🚀 4. التشغيل الرئيسي
 # ==========================================
 def main():
-    log("بدء الماسح الشامل (All-in-One) - النسخة الاحترافية", "INFO")
+    log("بدء الماسح الشامل (All-in-One)", "INFO")
     cache = load_cache()
     
     scan_btc(cache)
