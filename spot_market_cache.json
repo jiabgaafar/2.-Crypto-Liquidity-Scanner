@@ -21,7 +21,7 @@
     "last_alert_ts": 1796321909.4468641
   },
   "ALGOUSDT": {
-    "last_alert_ts": 1796321909.4468641
+    "last_alert_ts": 1796492774.570421
   },
   "XLMUSDT": {
     "last_alert_ts": 1796321909.4468641
@@ -43,5 +43,11 @@
   },
   "NIGHTUSDT": {
     "last_alert_ts": 1796461134.2060752
+  },
+  "ARBUSDT": {
+    "last_alert_ts": 1796492774.570421
+  },
+  "QNTUSDT": {
+    "last_alert_ts": 1796492774.570421
   }
 }
