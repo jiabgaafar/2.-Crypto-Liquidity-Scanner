@@ -10,11 +10,9 @@ CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
 
 BINANCE_SPOT = "https://data-api.binance.vision"
 OKX_BASE = "https://www.okx.com"
-BINANCE_FUTURES = "https://fapi.binance.com"
 
-# ⚙️ الشروط
+# ⚙️ الشروط (تم إلغاء شرط الـ OI من الفلترة الأساسية)
 MIN_VOL_1H = 500_000          
-MIN_OI_CHG = 1.0              
 MIN_TRD_15M = 1000            
 MIN_RVOL = 1.0                
 MIN_24H_VOLUME = 1_000_000    
@@ -25,7 +23,7 @@ STABLE_COINS = {
 }
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 EarlyBreakout/7.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 EarlyBreakout/9.0"})
 
 def safe_request(url, params=None, timeout=8):
     try:
@@ -48,46 +46,35 @@ def format_money(amount):
     if amount >= 1_000: return f"${amount/1_000:.1f}K"
     return f"${amount:.0f}"
 
-def get_oi_change(symbol):
-    """جلب OI من OKX (فاصل 5 دقائق) أو Binance كخطة بديلة"""
+def get_oi_info(symbol):
+    """جلب OI كـ (معلومة). يحاول 5m، ثم 1H، وإذا فشل يرجع غير متوفر"""
     base = symbol.replace("USDT", "")
-
-    # 1. المحاولة عبر OKX (تم تصحيح الفاصل الزمني إلى 5m)
+    
+    # 1. محاولة جلب OI على فريم 5 دقائق
     try:
         url = f"{OKX_BASE}/api/v5/rubik/stat/contracts/open-interest-volume"
-        params = {"ccy": base, "period": "5m"} 
-        res = session.get(url, params=params, timeout=5)
+        res = session.get(url, params={"ccy": base, "period": "5m"}, timeout=5)
         if res.status_code == 200:
             data = res.json().get('data', [])
             if len(data) >= 2:
-                new_oi = float(data[0][1])
-                old_oi = float(data[1][1])
-                if old_oi > 0: 
-                    return ((new_oi - old_oi) / old_oi) * 100
-        else:
-            # طباعة الخطأ إذا استمر
-            print(f"⚠️ [OKX] {symbol} - خطأ: {res.status_code}")
-    except Exception as e:
-        pass
+                new_oi, old_oi = float(data[0][1]), float(data[1][1])
+                if old_oi > 0: return f"{((new_oi - old_oi) / old_oi) * 100:+.2f}% (5m)"
+    except: pass
 
-    # 2. المحاولة عبر Binance Futures
+    time.sleep(0.2)
+
+    # 2. إذا فشل، محاولة جلب OI على فريم 1 ساعة
     try:
-        url = f"{BINANCE_FUTURES}/futures/data/openInterestHist"
-        params = {"symbol": symbol, "period": "5m", "limit": 2}
-        res = session.get(url, params=params, timeout=5)
+        url = f"{OKX_BASE}/api/v5/rubik/stat/contracts/open-interest-volume"
+        res = session.get(url, params={"ccy": base, "period": "1H"}, timeout=5)
         if res.status_code == 200:
-            data = res.json()
-            if isinstance(data, list) and len(data) >= 2:
-                new_oi = float(data[-1]['sumOpenInterest'])
-                old_oi = float(data[-2]['sumOpenInterest'])
-                if old_oi > 0:
-                    return ((new_oi - old_oi) / old_oi) * 100
-        else:
-            print(f"⚠️ [Binance] {symbol} - خطأ: {res.status_code}")
-    except Exception:
-        pass
+            data = res.json().get('data', [])
+            if len(data) >= 2:
+                new_oi, old_oi = float(data[0][1]), float(data[1][1])
+                if old_oi > 0: return f"{((new_oi - old_oi) / old_oi) * 100:+.2f}% (1H)"
+    except: pass
 
-    return 0.0
+    return "غير متوفر"
 
 def scan_symbol(symbol):
     try:
@@ -110,33 +97,31 @@ def scan_symbol(symbol):
         avg_vol_15m = sum(float(x[7]) for x in k15[:-2]) / 19
         rvol = vol_15m / avg_vol_15m if avg_vol_15m > 0 else 0
 
-        oi_chg = get_oi_change(symbol)
-
-        # طباعة المراقبة
-        if vol_1h > 300_000 and trd_15m > 500 and rvol > 0.8:
-            print(f"👀 مراقبة: {symbol} | VOL: {format_money(vol_1h)} | TRD: {trd_15m} | RVOL: {rvol:.1f}x | OI: {oi_chg:.2f}%")
-
+        # الفلترة الأساسية (بدون OI)
         if vol_1h < MIN_VOL_1H: return None
         if trd_15m < MIN_TRD_15M: return None
         if rvol < MIN_RVOL: return None
 
+        # تحديد الاتجاه بناءً على الشمعة فقط
         signal_type = None
-        if close_p > open_p and oi_chg >= MIN_OI_CHG:
-            signal_type = "BUY"
-        elif close_p < open_p and abs(oi_chg) >= MIN_OI_CHG:
-            signal_type = "SELL"
-
+        if close_p > open_p: signal_type = "BUY"
+        elif close_p < open_p: signal_type = "SELL"
+        
         if not signal_type: return None
+
+        # جلب الـ OI كمعلومة إضافية فقط
+        oi_info = get_oi_info(symbol)
+        print(f"🎯 إشارة: {symbol} ({signal_type}) | OI: {oi_info}")
 
         return {
             "sym": symbol, "type": signal_type, "price": close_p,
-            "vol_1h": vol_1h, "oi_chg": oi_chg, "trd_15m": trd_15m,
+            "vol_1h": vol_1h, "oi_info": oi_info, "trd_15m": trd_15m,
             "trd_1h": trd_1h, "rvol": rvol
         }
     except: return None
 
 def main():
-    print("🎯 بدء قناص الاختراق المبكر (نسخة OKX المحسنة)...")
+    print("🎯 بدء قناص الاختراق المبكر (إلغاء شرط OI - إرسال أسرع)...")
     
     tickers = safe_request(f"{BINANCE_SPOT}/api/v3/ticker/24hr", timeout=15)
     if not tickers: return
@@ -155,39 +140,39 @@ def main():
     print(f"🔍 جاري فحص {len(top_symbols)} عملة...")
     results = []
 
-    with ThreadPoolExecutor(max_workers=3) as ex:
+    with ThreadPoolExecutor(max_workers=5) as ex:
         for res in as_completed([ex.submit(scan_symbol, s) for s in top_symbols]):
             if res.result(): results.append(res.result())
 
-    results.sort(key=lambda x: abs(x['oi_chg']), reverse=True)
+    results.sort(key=lambda x: abs(x['rvol']), reverse=True) # ترتيب حسب قوة الـ RVOL
 
     alerts_sent = 0
     for r in results:
         if r['type'] == "BUY":
-            icon, title, color = "🚀", "اصطياد بداية صعود (Early Pump)", "🟢"
+            icon, title = "🚀", "بداية صعود (Pump)"
         else:
-            icon, title, color = "🩸", "اصطياد بداية هبوط (Early Dump)", "🔴"
+            icon, title = "🩸", "بداية هبوط (Dump)"
 
         msg = (
             f"{icon} <b>{title} • {r['sym']}</b>\n"
             f"━━━━━━━━━━━━━━━━━━\n"
             f"💵 <b>السعر:</b> <code>{r['price']}</code>\n"
             f"📊 <b>سيولة الساعة:</b> {format_money(r['vol_1h'])}\n"
-            f"📈 <b>تغير العقود (OI):</b> {color} {r['oi_chg']:+.2f}%\n"
-            f"🔥 <b>السيولة النسبية (RVOL):</b> {r['rvol']:.2f}x\n"
+            f"🔥 <b>السيولة النسبية:</b> {r['rvol']:.2f}x\n"
             f"🔢 <b>الصفقات (15m):</b> {r['trd_15m']:,} صفقة\n"
-            f"🕒 <b>الصفقات (1H):</b> {r['trd_1h']:,} صفقة"
+            f"🕒 <b>الصفقات (1H):</b> {r['trd_1h']:,} صفقة\n"
+            f"⚡ <b>تغير العقود (OI):</b> {r['oi_info']}"
         )
         send_telegram(msg)
         alerts_sent += 1
         time.sleep(2)
 
     if alerts_sent == 0:
-        print("ℹ️ لا توجد عملات تطابق الشروط الخمسة حالياً.")
+        print("ℹ️ لا توجد عملات تطابق الشروط الحالية.")
         if os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
-            send_telegram("✅ <b>قناص الاختراق المبكر يعمل!</b>\nتم فحص السوق بالكامل، ولا توجد فرص حالياً.")
+            send_telegram("✅ <b>قناص الاختراق المبكر يعمل!</b>\nتم الفحص، ولا توجد فرص حالياً.")
 
-    print(f"✅ انتهى التشغيل. تم فحص {len(top_symbols)} عملة. تم إرسال {alerts_sent} إشارات.")
+    print(f"✅ انتهى التشغيل. تم إرسال {alerts_sent} إشارات.")
 
 if __name__ == "__main__":
     main()
