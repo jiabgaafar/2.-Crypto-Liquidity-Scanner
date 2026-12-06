@@ -11,12 +11,12 @@ CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
 BINANCE_SPOT = "https://data-api.binance.vision"
 BYBIT_BASE = "https://api.bybit.com"
 
-# ⚙️ الشروط
-MIN_VOL_1H = 500_000          # السيولة في ساعة > 500 ألف دولار
-MIN_OI_CHG = 1.0              # تغير العقود المفتوحة > 1%
-MIN_TRD_15M = 1000            # عدد الصفقات في 15 دقيقة > 1000
-MIN_RVOL = 1.0                # السيولة النسبية > 1x
-MIN_24H_VOLUME = 1_000_000    # فلتر مبدئي: سيولة يومية مليون دولار
+# ⚙️ شروطك الصارمة (بدون تخفيف)
+MIN_VOL_1H = 500_000          # سيولة الساعة >= 500 ألف
+MIN_OI_CHG = 1.0              # تغير OI >= 1%
+MIN_TRD_15M = 1000            # عدد الصفقات >= 1000
+MIN_RVOL = 1.0                # السيولة النسبية >= 1x
+MIN_24H_VOLUME = 1_000_000    # فلتر مبدئي للسوق
 
 STABLE_COINS = {
     "USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDE", "USDP", "USDD", "EUR", 
@@ -24,13 +24,13 @@ STABLE_COINS = {
 }
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 EarlyBreakout/2.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 EarlyBreakout/3.0"})
 
 def safe_request(url, params=None, timeout=10):
     try:
         res = session.get(url, params=params, timeout=timeout)
         if res.status_code == 200: return res.json()
-        if res.status_code == 429: time.sleep(2) # تأخير بسيط عند الحظر
+        if res.status_code == 429: time.sleep(2)
         return None
     except: return None
 
@@ -72,6 +72,8 @@ def scan_symbol(symbol):
         if not k1h: return None
 
         c15 = k15[-2]
+        open_p = float(c15[1])
+        close_p = float(c15[4])
         vol_15m = float(c15[7])
         trd_15m = int(c15[8])
         
@@ -82,16 +84,31 @@ def scan_symbol(symbol):
         avg_vol_15m = sum(float(x[7]) for x in k15[:-2]) / 19
         rvol = vol_15m / avg_vol_15m if avg_vol_15m > 0 else 0
 
-        # الفلترة
+        oi_chg = get_oi_change(symbol)
+        if oi_chg is None: oi_chg = 0
+
+        # طباعة العملات التي أوشكت على تحقيق الشروط لمراقبة السجل
+        if vol_1h > 300_000 and trd_15m > 500 and rvol > 0.8:
+            print(f"👀 مراقبة: {symbol} | VOL1H: {format_money(vol_1h)} | TRD: {trd_15m} | RVOL: {rvol:.1f}x | OI: {oi_chg:.2f}%")
+
+        # فلترة الشروط الأساسية
         if vol_1h < MIN_VOL_1H: return None
         if trd_15m < MIN_TRD_15M: return None
         if rvol < MIN_RVOL: return None
 
-        oi_chg = get_oi_change(symbol)
-        if oi_chg is None or oi_chg < MIN_OI_CHG: return None
+        # تحديد الاتجاه (صعود أو هبوط)
+        signal_type = None
+        if close_p > open_p and oi_chg >= MIN_OI_CHG:
+            signal_type = "BUY"
+        elif close_p < open_p and abs(oi_chg) >= MIN_OI_CHG:
+            signal_type = "SELL"
+
+        if not signal_type: return None
 
         return {
             "sym": symbol,
+            "type": signal_type,
+            "price": close_p,
             "vol_1h": vol_1h,
             "oi_chg": oi_chg,
             "trd_15m": trd_15m,
@@ -101,7 +118,7 @@ def scan_symbol(symbol):
     except: return None
 
 def main():
-    print("🎯 بدء قناص الاختراق المبكر (فحص السوق كاملاً)...")
+    print("🎯 بدء قناص الاختراق المبكر (صعود وهبوط - شروط صارمة)...")
     
     tickers = safe_request(f"{BINANCE_SPOT}/api/v3/ticker/24hr", timeout=15)
     if not tickers: return
@@ -114,27 +131,36 @@ def main():
         if float(t["quoteVolume"]) < MIN_24H_VOLUME: continue
         valid_tickers.append(t)
 
-    # 🔴 إزالة حد المئة عملة (سيقوم بفحص كل السوق)
     valid_tickers.sort(key=lambda x: float(x["quoteVolume"]), reverse=True)
     top_symbols = [t["symbol"] for t in valid_tickers]
 
-    print(f"🔍 جاري فحص {len(top_symbols)} عملة (السوق بالكامل) بحثاً عن الاختراق المبكر...")
+    print(f"🔍 جاري فحص {len(top_symbols)} عملة (السوق بالكامل) بحثاً عن الفرص...")
     results = []
 
-    # تقليل عدد العمال إلى 10 لتجنب الحظر مع هذا العدد الكبير
     with ThreadPoolExecutor(max_workers=10) as ex:
         for res in as_completed([ex.submit(scan_symbol, s) for s in top_symbols]):
             if res.result(): results.append(res.result())
 
-    results.sort(key=lambda x: x['oi_chg'], reverse=True)
+    # ترتيب النتائج: الأقوى في تغير OI أولاً
+    results.sort(key=lambda x: abs(x['oi_chg']), reverse=True)
 
     alerts_sent = 0
     for r in results:
+        if r['type'] == "BUY":
+            icon = "🚀"
+            title = "اصطياد بداية صعود (Early Pump)"
+            color = "🟢"
+        else:
+            icon = "🩸"
+            title = "اصطياد بداية هبوط (Early Dump)"
+            color = "🔴"
+
         msg = (
-            f"🎯 <b>اصطياد بداية صعود (Early Breakout) • {r['sym']}</b>\n"
+            f"{icon} <b>{title} • {r['sym']}</b>\n"
             f"━━━━━━━━━━━━━━━━━━\n"
-            f"💵 <b>سيولة الساعة (VOL 1H):</b> {format_money(r['vol_1h'])}\n"
-            f"📈 <b>تغير العقود (OI CHG):</b> +{r['oi_chg']:.2f}%\n"
+            f"💵 <b>السعر:</b> <code>{r['price']}</code>\n"
+            f"📊 <b>سيولة الساعة:</b> {format_money(r['vol_1h'])}\n"
+            f"📈 <b>تغير العقود (OI):</b> {color} {r['oi_chg']:+.2f}%\n"
             f"🔥 <b>السيولة النسبية (RVOL):</b> {r['rvol']:.2f}x\n"
             f"🔢 <b>الصفقات (15m):</b> {r['trd_15m']:,} صفقة\n"
             f"🕒 <b>الصفقات (1H):</b> {r['trd_1h']:,} صفقة"
@@ -146,7 +172,7 @@ def main():
     if alerts_sent == 0:
         print("ℹ️ لا توجد عملات تطابق الشروط الخمسة حالياً.")
         if os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
-            send_telegram("✅ <b>قناص الاختراق المبكر يعمل!</b>\nتم فحص السوق بالكامل بنجاح، ولا توجد عملات تطابق الشروط حالياً.")
+            send_telegram("✅ <b>قناص الاختراق المبكر يعمل!</b>\nتم فحص السوق بالكامل بالشروط الصارمة (صعود/هبوط)، ولا توجد فرص حالياً.")
 
     print(f"✅ انتهى التشغيل. تم فحص {len(top_symbols)} عملة. تم إرسال {alerts_sent} إشارات.")
 
