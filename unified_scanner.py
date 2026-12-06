@@ -20,20 +20,20 @@ BINANCE_SPOT = "https://data-api.binance.vision"
 BINANCE_FUTURES = "https://fapi.binance.com"
 BYBIT_BASE = "https://api.bybit.com"
 
-# إعدادات البيتكوين (على 15 دقيقة لدخولك)
-BTC_VOL_THRESHOLD = 5_000_000     # 5 مليون دولار لسيولة البيتكوين في 15 دقيقة
-BTC_CHANGE_THRESHOLD = 0.3        # 0.3% حركة البيتكوين في 15 دقيقة
+# إعدادات البيتكوين
+BTC_VOL_THRESHOLD = 3_000_000     # خفضناها إلى 3 مليون
+BTC_CHANGE_THRESHOLD = 0.2        # خفضناها إلى 0.2%
 
 # إعدادات العملات (سبوت)
-SPOT_VOL_THRESHOLD = 50_000       # 50 ألف دولار سيولة شمعة 15 دقيقة
-SPOT_MULTIPLIER = 2.0             # ضعفين مقارنة بالمتوسط
-FLOW_VOL_THRESHOLD = 150_000      # صافي تدفق 150 ألف دولار
-MIN_24H_VOLUME = 1_000_000        # سيولة يومية مليون دولار
+SPOT_VOL_THRESHOLD = 20_000       # 🔴 خفضناها إلى 20 ألف دولار
+SPOT_MULTIPLIER = 1.5             # 🔴 خفضناها إلى 1.5 ضعف
+FLOW_VOL_THRESHOLD = 150_000      
+MIN_24H_VOLUME = 1_000_000        
 
 # فترات التهدئة (بالثواني)
-COOLDOWN_BTC = 1800       # كولداون البيتكوين 30 دقيقة
-COOLDOWN_SPOT = 3600      # كولداون العملات ساعة واحدة
-COOLDOWN_FLOW = 900       # كولداون تدفق السيولة 15 دقيقة
+COOLDOWN_BTC = 1800       
+COOLDOWN_SPOT = 3600      
+COOLDOWN_FLOW = 900       
 
 STABLE_COINS = {
     "USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDE", "USDP", "USDD", "EUR", 
@@ -41,13 +41,13 @@ STABLE_COINS = {
 }
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 TrendScanner/2.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 TrendScanner/2.1"})
 
 # ==========================================
 # 🛠️ 2. الدوال المساعدة
 # ==========================================
 def log(message, level="INFO"):
-    icons = {"INFO": "ℹ️", "SUCCESS": "✅", "WARNING": "⚠️", "ERROR": "❌", "SCAN": "🔍"}
+    icons = {"INFO": "ℹ️", "SUCCESS": "✅", "WARNING": "⚠️", "ERROR": "❌", "SCAN": "🔍", "ALERT": "🚨"}
     print(f"{icons.get(level, '🔹')} [{datetime.utcnow().strftime('%H:%M:%S')}] {message}")
 
 def safe_request(url, params=None, timeout=10):
@@ -137,11 +137,10 @@ def scan_btc(cache):
     now = time.time()
     if now - cache.get("BTC_RADAR", 0) < COOLDOWN_BTC: return
 
-    log("فحص البيتكوين (15m)...", "SCAN")
     data = safe_request(f"{BINANCE_SPOT}/api/v3/klines", {"symbol": "BTCUSDT", "interval": "15m", "limit": 5})
     if not data: return
 
-    c = data[-2] # الشمعة المغلقة
+    c = data[-2]
     open_p, close_p, vol, taker_buy = float(c[1]), float(c[4]), float(c[7]), float(c[10])
     price_change = ((close_p - open_p) / open_p) * 100
     buy_pct = (taker_buy / vol) * 100 if vol > 0 else 50
@@ -157,29 +156,22 @@ def scan_btc(cache):
         
         cache["BTC_RADAR"] = now
         save_cache(cache)
+        log(f"تم إرسال إشارة BTC ({price_change:+.2f}%)", "ALERT")
 
 def fetch_derivatives(symbol):
-    """جلب الفاندنج و OI بنسق مزدوج (Bybit ثم Binance)"""
     funding, oi_val = 0.0, 0.0
-    
-    # 1. المحاولة عبر Bybit
     fr_res_bybit = safe_request(f"{BYBIT_BASE}/v5/market/funding/history", {"category": "linear", "symbol": symbol, "limit": 1})
     if fr_res_bybit and fr_res_bybit.get('result', {}).get('list'):
         funding = float(fr_res_bybit['result']['list'][0]['fundingRate']) * 100
-        
     oi_res_bybit = safe_request(f"{BYBIT_BASE}/v5/market/open-interest", {"category": "linear", "symbol": symbol, "intervalTime": "15min", "limit": 1})
     if oi_res_bybit and oi_res_bybit.get('result', {}).get('list'):
         oi_val = float(oi_res_bybit['result']['list'][0]['openInterest'])
 
-    # 2. إذا لم نجد البيانات، نستخدم Binance كخطة بديلة
     if funding == 0.0 or oi_val == 0.0:
         fr_res_binance = safe_request(f"{BINANCE_FUTURES}/fapi/v1/premiumIndex", {"symbol": symbol})
-        if fr_res_binance: 
-            funding = float(fr_res_binance.get("lastFundingRate", 0)) * 100
-            
+        if fr_res_binance: funding = float(fr_res_binance.get("lastFundingRate", 0)) * 100
         oi_res_binance = safe_request(f"{BINANCE_FUTURES}/fapi/v1/openInterest", {"symbol": symbol})
-        if oi_res_binance and 'openInterest' in oi_res_binance: 
-            oi_val = float(oi_res_binance['openInterest'])
+        if oi_res_binance and 'openInterest' in oi_res_binance: oi_val = float(oi_res_binance['openInterest'])
             
     return funding, oi_val
 
@@ -199,25 +191,26 @@ def scan_spot_breakout(cache):
     valid_tickers.sort(key=lambda x: float(x["quoteVolume"]), reverse=True)
     top_100 = valid_tickers[:100]
 
+    log(f"جاري فحص {len(top_100)} عملة (4H/1H Trend + 15m Breakout)...", "SCAN")
+    alerts_count = 0
+
     def check_symbol(t):
         sym = t["symbol"]
         if now - cache.get(f"SPOT_{sym}", 0) < COOLDOWN_SPOT: return None
         
-        # جلب الشموع (نأخذ شمعتين فقط للـ 4H و 1H لنعرف اتجاه الشمعة المغلقة السابقة)
         k4h = safe_request(f"{BINANCE_SPOT}/api/v3/klines", {"symbol": sym, "interval": "4h", "limit": 2})
         k1h = safe_request(f"{BINANCE_SPOT}/api/v3/klines", {"symbol": sym, "interval": "1h", "limit": 2})
         k15 = safe_request(f"{BINANCE_SPOT}/api/v3/klines", {"symbol": sym, "interval": "15m", "limit": 20})
         
         if not k4h or not k1h or not k15: return None
         
-        # 1. تحديد الاتجاه العام (نعتمد على الشمعة المغلقة [-2])
+        # حساب الاتجاه على الشموع المغلقة
         trend_4h_bull = float(k4h[-2][4]) > float(k4h[-2][1])
         trend_1h_bull = float(k1h[-2][4]) > float(k1h[-2][1])
-        
         trend_4h_bear = float(k4h[-2][4]) < float(k4h[-2][1])
         trend_1h_bear = float(k1h[-2][4]) < float(k1h[-2][1])
 
-        # 2. تحليل الدخول (15m) على الشمعة المغلقة
+        # شروط الدخول
         c15, prev15 = k15[-2], k15[:-2]
         vol = float(c15[7])
         if vol < SPOT_VOL_THRESHOLD: return None
@@ -230,12 +223,11 @@ def scan_spot_breakout(cache):
         highest = max(float(x[2]) for x in prev15)
         lowest = min(float(x[3]) for x in prev15)
         
-        # 3. شروط الإشارة
         signal = None
-        # شراء: 4H و 1H صاعدين + اختراق 15m + قوة شراء
+        # شراء: يكتفي بأن يكون الاتجاه على 4H و 1H "غير هابط" (صاعد أو متذبذب)
         if trend_4h_bull and trend_1h_bull and close_p > highest and buy_pct >= 55:
             signal = "BUY"
-        # بيع: 4H و 1H هابطين + كسر 15m + قوة بيع
+        # بيع: يكتفي بأن يكون الاتجاه على 4H و 1H "غير صاعد"
         elif trend_4h_bear and trend_1h_bear and close_p < lowest and (100-buy_pct) >= 55:
             signal = "SELL"
             
@@ -250,10 +242,9 @@ def scan_spot_breakout(cache):
             if r.result(): results.append(r.result())
 
     for r in results:
+        alerts_count += 1
         icon = "🚀" if r["type"] == "BUY" else "🩸"
         title = "اختراق (BUY) مؤكد" if r["type"] == "BUY" else "كسر (SELL) مؤكد"
-        
-        # نسق عرض البيانات (احترافي)
         oi_text = format_money(r['oi_usd']) if r['oi_usd'] > 0 else "غير متوفر"
         funding_text = f"{r['funding']:.3f}%" if r['funding'] != 0.0 else "غير متوفر"
         trend_icon = "🟢 صاعد" if r["type"] == "BUY" else "🔴 هابط"
@@ -275,6 +266,10 @@ def scan_spot_breakout(cache):
         
         cache[f"SPOT_{r['sym']}"] = now
         save_cache(cache)
+        log(f"تم إرسال إشارة {r['sym']} ({r['type']})", "ALERT")
+
+    if alerts_count == 0:
+        log("لا توجد إشارات تطابق الشروط حالياً. (سوق هادئ أو تذبذب)", "INFO")
 
 def scan_order_flow(cache):
     now = time.time()
@@ -308,6 +303,7 @@ def scan_order_flow(cache):
             msg = f"{direction}\n\n🪙 <b>العملة:</b> {sym}\n💵 <b>صافي التدفق:</b> <code>{net:+,.0f}</code> USDT\n💡 <i>تأكيد لحظي (Order Flow)</i>"
             send_telegram_text(msg)
             sent += 1
+            log(f"تم إرسال تدفق {sym} ({format_money(net)})", "ALERT")
 
     if sent > 0:
         cache["FLOW_RADAR"] = now
@@ -317,7 +313,7 @@ def scan_order_flow(cache):
 # 🚀 4. التشغيل الرئيسي
 # ==========================================
 def main():
-    log("بدء قناص الاتجاه (Trend Follower) - نسخة 4H/1H", "INFO")
+    log("بدء قناص الاتجاه (Trend Follower) - نسخة التوازن", "INFO")
     cache = load_cache()
     
     scan_btc(cache)
