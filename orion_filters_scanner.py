@@ -11,9 +11,8 @@ CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
 BINANCE_SPOT = "https://data-api.binance.vision"
 BYBIT_BASE = "https://api.bybit.com"
 OKX_BASE = "https://www.okx.com"
-BINANCE_FUTURES = "https://fapi.binance.com"
 
-# ⚙️ الشروط الصارمة
+# ⚙️ الشروط
 MIN_VOL_1H = 500_000          
 MIN_OI_CHG = 1.0              
 MIN_TRD_15M = 1000            
@@ -26,7 +25,7 @@ STABLE_COINS = {
 }
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 EarlyBreakout/5.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 EarlyBreakout/6.0"})
 
 def safe_request(url, params=None, timeout=8):
     try:
@@ -50,32 +49,42 @@ def format_money(amount):
     return f"${amount:.0f}"
 
 def get_oi_change(symbol):
-    """جلب OI مع نظام حماية وتأخير لتجنب الحظر"""
+    """جلب OI مع طباعة الأخطاء لمعرفة سبب الفشل"""
     base = symbol.replace("USDT", "")
 
-    # 1. محاولة Bybit (الأخف والأسرع في الاستجابة)
+    # 1. محاولة Bybit
     try:
-        res = safe_request(f"{BYBIT_BASE}/v5/market/open-interest", {"category": "linear", "symbol": symbol, "intervalTime": "15min", "limit": 2})
-        if res and res.get('result', {}).get('list'):
-            data = res['result']['list']
+        url = f"{BYBIT_BASE}/v5/market/open-interest"
+        params = {"category": "linear", "symbol": symbol, "intervalTime": "15min", "limit": 2}
+        res = session.get(url, params=params, timeout=5)
+        if res.status_code == 200:
+            data = res.json().get('result', {}).get('list', [])
             if len(data) >= 2:
                 new_oi = float(data[0]['openInterest'])
                 old_oi = float(data[1]['openInterest'])
                 if old_oi > 0: return ((new_oi - old_oi) / old_oi) * 100
-    except: pass
+        else:
+            print(f"⚠️ [Bybit] {symbol} - خطأ: {res.status_code}")
+    except Exception as e:
+        print(f"⚠️ [Bybit] {symbol} - استثناء: {e}")
 
-    time.sleep(0.2) # تأخير بسيط قبل تجربة المنصة الثانية
+    time.sleep(0.1)
 
     # 2. محاولة OKX
     try:
-        res = safe_request(f"{OKX_BASE}/api/v5/rubik/stat/contracts/open-interest-volume", {"ccy": base, "period": "15m"})
-        if res and res.get('code') == '0':
-            data = res.get('data', [])
+        url = f"{OKX_BASE}/api/v5/rubik/stat/contracts/open-interest-volume"
+        params = {"ccy": base, "period": "15m"}
+        res = session.get(url, params=params, timeout=5)
+        if res.status_code == 200:
+            data = res.json().get('data', [])
             if len(data) >= 2:
                 new_oi = float(data[0][1])
                 old_oi = float(data[1][1])
                 if old_oi > 0: return ((new_oi - old_oi) / old_oi) * 100
-    except: pass
+        else:
+            print(f"⚠️ [OKX] {symbol} - خطأ: {res.status_code}")
+    except Exception as e:
+        print(f"⚠️ [OKX] {symbol} - استثناء: {e}")
 
     return 0.0
 
@@ -100,15 +109,16 @@ def scan_symbol(symbol):
         avg_vol_15m = sum(float(x[7]) for x in k15[:-2]) / 19
         rvol = vol_15m / avg_vol_15m if avg_vol_15m > 0 else 0
 
-        oi_chg = get_oi_change(symbol)
-
-        # طباعة المراقبة
+        # طباعة المراقبة قبل جلب OI
         if vol_1h > 300_000 and trd_15m > 500 and rvol > 0.8:
-            print(f"👀 مراقبة: {symbol} | VOL: {format_money(vol_1h)} | TRD: {trd_15m} | RVOL: {rvol:.1f}x | OI: {oi_chg:.2f}%")
+            print(f"👀 مراقبة: {symbol} | VOL: {format_money(vol_1h)} | TRD: {trd_15m} | RVOL: {rvol:.1f}x")
 
         if vol_1h < MIN_VOL_1H: return None
         if trd_15m < MIN_TRD_15M: return None
         if rvol < MIN_RVOL: return None
+
+        # جلب OI (سيطبع الخطأ إذا فشل)
+        oi_chg = get_oi_change(symbol)
 
         signal_type = None
         if close_p > open_p and oi_chg >= MIN_OI_CHG:
@@ -126,7 +136,7 @@ def scan_symbol(symbol):
     except: return None
 
 def main():
-    print("🎯 بدء قناص الاختراق المبكر (نسخة الحماية من الحظر)...")
+    print("🎯 بدء قناص الاختراق المبكر (وضع تصيد الأخطاء)...")
     
     tickers = safe_request(f"{BINANCE_SPOT}/api/v3/ticker/24hr", timeout=15)
     if not tickers: return
@@ -145,7 +155,6 @@ def main():
     print(f"🔍 جاري فحص {len(top_symbols)} عملة...")
     results = []
 
-    # 🔴 التعديل الأهم: تقليل العمال إلى 3 فقط لمنع الحظر
     with ThreadPoolExecutor(max_workers=3) as ex:
         for res in as_completed([ex.submit(scan_symbol, s) for s in top_symbols]):
             if res.result(): results.append(res.result())
