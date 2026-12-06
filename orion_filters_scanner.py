@@ -9,8 +9,8 @@ RAW_CHAT_IDS = os.getenv("CHAT_ID", "").strip()
 CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
 
 BINANCE_SPOT = "https://data-api.binance.vision"
-BYBIT_BASE = "https://api.bybit.com"
 OKX_BASE = "https://www.okx.com"
+BINANCE_FUTURES = "https://fapi.binance.com"
 
 # ⚙️ الشروط
 MIN_VOL_1H = 500_000          
@@ -25,7 +25,7 @@ STABLE_COINS = {
 }
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 EarlyBreakout/6.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 EarlyBreakout/7.0"})
 
 def safe_request(url, params=None, timeout=8):
     try:
@@ -49,42 +49,43 @@ def format_money(amount):
     return f"${amount:.0f}"
 
 def get_oi_change(symbol):
-    """جلب OI مع طباعة الأخطاء لمعرفة سبب الفشل"""
+    """جلب OI من OKX (فاصل 5 دقائق) أو Binance كخطة بديلة"""
     base = symbol.replace("USDT", "")
 
-    # 1. محاولة Bybit
-    try:
-        url = f"{BYBIT_BASE}/v5/market/open-interest"
-        params = {"category": "linear", "symbol": symbol, "intervalTime": "15min", "limit": 2}
-        res = session.get(url, params=params, timeout=5)
-        if res.status_code == 200:
-            data = res.json().get('result', {}).get('list', [])
-            if len(data) >= 2:
-                new_oi = float(data[0]['openInterest'])
-                old_oi = float(data[1]['openInterest'])
-                if old_oi > 0: return ((new_oi - old_oi) / old_oi) * 100
-        else:
-            print(f"⚠️ [Bybit] {symbol} - خطأ: {res.status_code}")
-    except Exception as e:
-        print(f"⚠️ [Bybit] {symbol} - استثناء: {e}")
-
-    time.sleep(0.1)
-
-    # 2. محاولة OKX
+    # 1. المحاولة عبر OKX (تم تصحيح الفاصل الزمني إلى 5m)
     try:
         url = f"{OKX_BASE}/api/v5/rubik/stat/contracts/open-interest-volume"
-        params = {"ccy": base, "period": "15m"}
+        params = {"ccy": base, "period": "5m"} 
         res = session.get(url, params=params, timeout=5)
         if res.status_code == 200:
             data = res.json().get('data', [])
             if len(data) >= 2:
                 new_oi = float(data[0][1])
                 old_oi = float(data[1][1])
-                if old_oi > 0: return ((new_oi - old_oi) / old_oi) * 100
+                if old_oi > 0: 
+                    return ((new_oi - old_oi) / old_oi) * 100
         else:
+            # طباعة الخطأ إذا استمر
             print(f"⚠️ [OKX] {symbol} - خطأ: {res.status_code}")
     except Exception as e:
-        print(f"⚠️ [OKX] {symbol} - استثناء: {e}")
+        pass
+
+    # 2. المحاولة عبر Binance Futures
+    try:
+        url = f"{BINANCE_FUTURES}/futures/data/openInterestHist"
+        params = {"symbol": symbol, "period": "5m", "limit": 2}
+        res = session.get(url, params=params, timeout=5)
+        if res.status_code == 200:
+            data = res.json()
+            if isinstance(data, list) and len(data) >= 2:
+                new_oi = float(data[-1]['sumOpenInterest'])
+                old_oi = float(data[-2]['sumOpenInterest'])
+                if old_oi > 0:
+                    return ((new_oi - old_oi) / old_oi) * 100
+        else:
+            print(f"⚠️ [Binance] {symbol} - خطأ: {res.status_code}")
+    except Exception:
+        pass
 
     return 0.0
 
@@ -109,16 +110,15 @@ def scan_symbol(symbol):
         avg_vol_15m = sum(float(x[7]) for x in k15[:-2]) / 19
         rvol = vol_15m / avg_vol_15m if avg_vol_15m > 0 else 0
 
-        # طباعة المراقبة قبل جلب OI
+        oi_chg = get_oi_change(symbol)
+
+        # طباعة المراقبة
         if vol_1h > 300_000 and trd_15m > 500 and rvol > 0.8:
-            print(f"👀 مراقبة: {symbol} | VOL: {format_money(vol_1h)} | TRD: {trd_15m} | RVOL: {rvol:.1f}x")
+            print(f"👀 مراقبة: {symbol} | VOL: {format_money(vol_1h)} | TRD: {trd_15m} | RVOL: {rvol:.1f}x | OI: {oi_chg:.2f}%")
 
         if vol_1h < MIN_VOL_1H: return None
         if trd_15m < MIN_TRD_15M: return None
         if rvol < MIN_RVOL: return None
-
-        # جلب OI (سيطبع الخطأ إذا فشل)
-        oi_chg = get_oi_change(symbol)
 
         signal_type = None
         if close_p > open_p and oi_chg >= MIN_OI_CHG:
@@ -136,7 +136,7 @@ def scan_symbol(symbol):
     except: return None
 
 def main():
-    print("🎯 بدء قناص الاختراق المبكر (وضع تصيد الأخطاء)...")
+    print("🎯 بدء قناص الاختراق المبكر (نسخة OKX المحسنة)...")
     
     tickers = safe_request(f"{BINANCE_SPOT}/api/v3/ticker/24hr", timeout=15)
     if not tickers: return
