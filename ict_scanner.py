@@ -17,8 +17,7 @@ CACHE_FILE = "ict_cache.json"
 
 BINANCE_BASE = "https://data-api.binance.vision"
 COOLDOWN_SECONDS = 7200 
-MAX_ALERTS = 5 
-MIN_QUALITY_SCORE = 60 # الحد الأدنى لقبول الإشارة
+MIN_QUALITY_SCORE = 70 # 🔴 الحد الأدنى لقبول الإشارة (الدرجة A فقط)
 
 BLACKLIST = {
     "USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDE", "USDP", "USDD", "EUR", 
@@ -27,7 +26,7 @@ BLACKLIST = {
 }
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 ICT_Global_Scanner/1.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 ICT_Elite_Scanner/3.0"})
 
 # ==========================================
 # 🛠️ الدوال المساعدة
@@ -54,9 +53,15 @@ def send_telegram(message):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
     for cid in CHAT_IDS:
         try:
-            session.post(url, json={"chat_id": cid, "text": message, "parse_mode": "HTML", "disable_web_page_preview": True}, timeout=15)
+            res = session.post(url, json={"chat_id": cid, "text": message, "parse_mode": "HTML", "disable_web_page_preview": True}, timeout=15)
+            # معالجة الحظر المؤقت من تيليجرام إذا أرسلنا إشارات كثيرة
+            if res.status_code == 429:
+                retry = res.json().get("parameters", {}).get("retry_after", 5)
+                print(f"⚠️ حظر مؤقت من تيليجرام، انتظار {retry} ثانية...")
+                time.sleep(retry)
+                session.post(url, json={"chat_id": cid, "text": message, "parse_mode": "HTML"}, timeout=15)
         except: pass
-        time.sleep(1.5)
+        time.sleep(1.5) # تأخير بين كل رسالة وأخرى لحماية البوت من الحظر
 
 def format_money(amount):
     if amount >= 1_000_000_000: return f"${amount/1_000_000_000:.2f}B"
@@ -65,7 +70,6 @@ def format_money(amount):
     return f"${amount:.0f}"
 
 def get_all_symbols():
-    """جلب كل العملات النشطة (سيولة > 1 مليون)"""
     try:
         res = session.get(f"{BINANCE_BASE}/api/v3/ticker/24hr", timeout=15)
         tickers = res.json()
@@ -74,19 +78,18 @@ def get_all_symbols():
             if not t["symbol"].endswith("USDT"): continue
             base = t["symbol"].replace("USDT", "")
             if base in BLACKLIST: continue
-            if float(t["quoteVolume"]) < 1_000_000: continue # فلتر عملات ميتة
+            if float(t["quoteVolume"]) < 1_000_000: continue 
             valid.append(t)
         valid.sort(key=lambda x: float(x["quoteVolume"]), reverse=True)
-        return [t["symbol"] for t in valid] # 🔴 إزالة حد المئة
+        return [t["symbol"] for t in valid]
     except: return []
 
 def get_klines(symbol, interval, limit=100):
-    """جلب الشموع مع تأخير بسيط لتجنب الحظر"""
-    time.sleep(0.15) # 🔴 تأخير استراتيجي
+    time.sleep(0.15) 
     try:
         res = session.get(f"{BINANCE_BASE}/api/v3/klines", params={"symbol": symbol, "interval": interval, "limit": limit}, timeout=10)
         if res.status_code == 429:
-            time.sleep(2) # إذا حظرنا، ننتظر ثانيتين ونحاول مجدداً
+            time.sleep(2)
             res = session.get(f"{BINANCE_BASE}/api/v3/klines", params={"symbol": symbol, "interval": interval, "limit": limit}, timeout=10)
         
         if res.status_code != 200: return None
@@ -131,7 +134,7 @@ def calculate_quality_score(df_4h, active_ob, entry, sl, tp, vol):
     elif vol >= 50_000_000: score += 10
     elif vol >= 20_000_000: score += 5
 
-    # 5. كفاءة الارتداد (ثابتة)
+    # 5. كفاءة الارتداد
     score += 20
     return score
 
@@ -197,6 +200,8 @@ def analyze_ict_ob(symbol):
         vol = float(ticker_data.get('quoteVolume', 0))
 
         quality = calculate_quality_score(df_4h, active_ob, entry, sl, tp, vol)
+        
+        # فلترة الإشارات: لا نرسل إلا إذا كانت الجودة 70 فأعلى
         if quality < MIN_QUALITY_SCORE: return None
 
         return {
@@ -212,32 +217,35 @@ def analyze_ict_ob(symbol):
 # 🚀 التشغيل الرئيسي
 # ==========================================
 def main():
-    print("🎯 بدء الماسح الشامل (كل العملات)...")
+    print("🎯 بدء الماسح الشامل (النخبة A+ فقط - بدون حد أقصى)...")
     cache = load_cache()
     now = time.time()
     symbols = get_all_symbols()
     
-    print(f"🔍 تم العثور على {len(symbols)} عملة نشطة. جاري الفحص (قد يستغرق دقيقتين)...")
+    print(f"🔍 جاري فحص {len(symbols)} عملة...")
     results = []
     
-    # 🔴 تقليل العمال إلى 5 لتجنب الحظر
     with ThreadPoolExecutor(max_workers=5) as executor:
         futures = {executor.submit(analyze_ict_ob, sym): sym for sym in symbols}
         for future in as_completed(futures):
             res = future.result()
             if res: results.append(res)
 
+    # ترتيب النتائج حسب الجودة (الأعلى أولاً)، ثم السيولة
     results.sort(key=lambda x: (x['quality'], x['vol']), reverse=True)
 
     alerts_sent = 0
     for r in results:
-        if alerts_sent >= MAX_ALERTS: break
+        # 🔴 تم إزالة شرط الحد الأقصى (MAX_ALERTS)
+        
         cache_key = f"{r['symbol']}_{r['signal']}_{r['entry']:.4f}"
         if cache_key in cache and now - cache[cache_key] < COOLDOWN_SECONDS: continue
 
-        if r['quality'] >= 85: grade = "🔥 A+ (ذهبية)"
-        elif r['quality'] >= 70: grade = "✅ A (قوية جداً)"
-        else: grade = "🟡 B (جيدة)"
+        # التقييم اللفظي
+        if r['quality'] >= 85: 
+            grade = "🔥 A+ (ذهبية)"
+        else: 
+            grade = "✅ A (قوية جداً)"
 
         icon = "🚀" if r['signal'] == "LONG" else "🩸"
         title = "شراء (LONG)" if r['signal'] == "LONG" else "بيع (SHORT)"
@@ -257,9 +265,9 @@ def main():
         cache[cache_key] = now
         save_cache(cache)
         alerts_sent += 1
-        time.sleep(2)
+        time.sleep(2) # تأخير إجباري بين كل إشارة لعدم حظر تيليجرام
 
-    print(f"✅ انتهى التشغيل. تم فحص {len(symbols)} عملة. تم إرسال {alerts_sent} إشارات.")
+    print(f"✅ انتهى التشغيل. تم فحص {len(symbols)} عملة. تم إرسال {alerts_sent} إشارة نخبة.")
 
 if __name__ == "__main__":
     main()
