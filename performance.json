@@ -1,0 +1,434 @@
+{
+  "ZECUSDT_LONG_776.1100": {
+    "symbol": "ZECUSDT",
+    "type": "LONG",
+    "entry": 776.11,
+    "sl": 773.14608,
+    "tp": 782.0378400000001,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "XRPUSDT_LONG_0.7966": {
+    "symbol": "XRPUSDT",
+    "type": "LONG",
+    "entry": 0.7966,
+    "sl": 0.7898094,
+    "tp": 0.8101811999999999,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "BNBUSDT_LONG_453.0000": {
+    "symbol": "BNBUSDT",
+    "type": "LONG",
+    "entry": 453.0,
+    "sl": 452.38716,
+    "tp": 454.22568,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "NEARUSDT_LONG_2.7850": {
+    "symbol": "NEARUSDT",
+    "type": "LONG",
+    "entry": 2.785,
+    "sl": 2.7692279999999996,
+    "tp": 2.8165440000000013,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "NVDABUSDT_LONG_131.7300": {
+    "symbol": "NVDABUSDT",
+    "type": "LONG",
+    "entry": 131.73,
+    "sl": 131.45841000000001,
+    "tp": 132.27317999999994,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "XAUTUSDT_SHORT_3733.0900": {
+    "symbol": "XAUTUSDT",
+    "type": "SHORT",
+    "entry": 3733.09,
+    "sl": 3747.5938499999997,
+    "tp": 3704.082300000001,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "LTCUSDT_LONG_35.1000": {
+    "symbol": "LTCUSDT",
+    "type": "LONG",
+    "entry": 35.1,
+    "sl": 34.98498,
+    "tp": 35.330040000000004,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "SUIUSDT_LONG_0.5881": {
+    "symbol": "SUIUSDT",
+    "type": "LONG",
+    "entry": 0.5881,
+    "sl": 0.5852142,
+    "tp": 0.5938715999999998,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "HBARUSDT_LONG_0.0497": {
+    "symbol": "HBARUSDT",
+    "type": "LONG",
+    "entry": 0.04973,
+    "sl": 0.04962033,
+    "tp": 0.049949340000000016,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "PAXGUSDT_SHORT_3734.2400": {
+    "symbol": "PAXGUSDT",
+    "type": "SHORT",
+    "entry": 3734.24,
+    "sl": 3757.3536,
+    "tp": 3688.0127999999995,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "TAOUSDT_LONG_155.4000": {
+    "symbol": "TAOUSDT",
+    "type": "LONG",
+    "entry": 155.4,
+    "sl": 154.9449,
+    "tp": 156.31020000000004,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "LINKUSDT_LONG_7.5320": {
+    "symbol": "LINKUSDT",
+    "type": "LONG",
+    "entry": 7.532,
+    "sl": 7.505487,
+    "tp": 7.585026000000001,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "ENAUSDT_LONG_0.0903": {
+    "symbol": "ENAUSDT",
+    "type": "LONG",
+    "entry": 0.0903,
+    "sl": 0.08990999999999999,
+    "tp": 0.09108000000000004,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "ANTBUSDT_SHORT_117.1100": {
+    "symbol": "ANTBUSDT",
+    "type": "SHORT",
+    "entry": 117.11,
+    "sl": 117.65754000000001,
+    "tp": 116.01491999999998,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "XLMUSDT_LONG_0.1233": {
+    "symbol": "XLMUSDT",
+    "type": "LONG",
+    "entry": 0.1233,
+    "sl": 0.1225773,
+    "tp": 0.12474540000000002,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "MUBUSDT_SHORT_667.2700": {
+    "symbol": "MUBUSDT",
+    "type": "SHORT",
+    "entry": 667.27,
+    "sl": 685.40472,
+    "tp": 631.00056,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "AAVEUSDT_LONG_85.1900": {
+    "symbol": "AAVEUSDT",
+    "type": "LONG",
+    "entry": 85.19,
+    "sl": 84.83508,
+    "tp": 85.89983999999998,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "QQQBUSDT_SHORT_644.6500": {
+    "symbol": "QQQBUSDT",
+    "type": "SHORT",
+    "entry": 644.65,
+    "sl": 646.1955499999999,
+    "tp": 641.5589000000001,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "WLDUSDT_LONG_0.2055": {
+    "symbol": "WLDUSDT",
+    "type": "LONG",
+    "entry": 0.2055,
+    "sl": 0.2049948,
+    "tp": 0.20651039999999996,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "币安人生USDT_LONG_0.4814": {
+    "symbol": "币安人生USDT",
+    "type": "LONG",
+    "entry": 0.4814,
+    "sl": 0.480519,
+    "tp": 0.48316200000000004,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "BCHUSDT_LONG_188.0000": {
+    "symbol": "BCHUSDT",
+    "type": "LONG",
+    "entry": 188.0,
+    "sl": 186.9129,
+    "tp": 190.17419999999998,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "INJUSDT_LONG_5.3090": {
+    "symbol": "INJUSDT",
+    "type": "LONG",
+    "entry": 5.309,
+    "sl": 5.25474,
+    "tp": 5.417520000000001,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "AVAXUSDT_LONG_5.6740": {
+    "symbol": "AVAXUSDT",
+    "type": "LONG",
+    "entry": 5.674,
+    "sl": 5.660334000000001,
+    "tp": 5.701332,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "GRAMUSDT_LONG_0.7850": {
+    "symbol": "GRAMUSDT",
+    "type": "LONG",
+    "entry": 0.785,
+    "sl": 0.783216,
+    "tp": 0.788568,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "TSLABUSDT_LONG_366.7800": {
+    "symbol": "TSLABUSDT",
+    "type": "LONG",
+    "entry": 366.78,
+    "sl": 364.75488,
+    "tp": 370.8302399999999,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "ONDOUSDT_LONG_0.2297": {
+    "symbol": "ONDOUSDT",
+    "type": "LONG",
+    "entry": 0.2297,
+    "sl": 0.2291706,
+    "tp": 0.23075879999999996,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "GOOGLBUSDT_SHORT_289.2200": {
+    "symbol": "GOOGLBUSDT",
+    "type": "SHORT",
+    "entry": 289.22,
+    "sl": 289.91963,
+    "tp": 287.8207400000001,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "QNTUSDT_LONG_117.7600": {
+    "symbol": "QNTUSDT",
+    "type": "LONG",
+    "entry": 117.76,
+    "sl": 116.73315,
+    "tp": 119.81370000000003,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "GUSDT_SHORT_0.0023": {
+    "symbol": "GUSDT",
+    "type": "SHORT",
+    "entry": 0.00233,
+    "sl": 0.00235235,
+    "tp": 0.0022853,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "ASTERUSDT_LONG_0.3836": {
+    "symbol": "ASTERUSDT",
+    "type": "LONG",
+    "entry": 0.3836,
+    "sl": 0.3825171,
+    "tp": 0.3857658,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "PROMUSDT_LONG_4.7820": {
+    "symbol": "PROMUSDT",
+    "type": "LONG",
+    "entry": 4.782,
+    "sl": 4.750245,
+    "tp": 4.845510000000001,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "JSTUSDT_LONG_0.1434": {
+    "symbol": "JSTUSDT",
+    "type": "LONG",
+    "entry": 0.14343,
+    "sl": 0.14279706,
+    "tp": 0.14469588,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "DASHUSDT_LONG_30.0500": {
+    "symbol": "DASHUSDT",
+    "type": "LONG",
+    "entry": 30.05,
+    "sl": 29.89008,
+    "tp": 30.36984,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "DOTUSDT_LONG_0.5210": {
+    "symbol": "DOTUSDT",
+    "type": "LONG",
+    "entry": 0.521,
+    "sl": 0.517482,
+    "tp": 0.5280360000000001,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "FILUSDT_LONG_0.4130": {
+    "symbol": "FILUSDT",
+    "type": "LONG",
+    "entry": 0.413,
+    "sl": 0.4107888,
+    "tp": 0.4174223999999999,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "牛来USDT_SHORT_0.0326": {
+    "symbol": "牛来USDT",
+    "type": "SHORT",
+    "entry": 0.03264,
+    "sl": 0.033033,
+    "tp": 0.03185400000000001,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "ICPUSDT_LONG_1.6260": {
+    "symbol": "ICPUSDT",
+    "type": "LONG",
+    "entry": 1.626,
+    "sl": 1.615383,
+    "tp": 1.6472339999999996,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "EWYBUSDT_SHORT_144.1200": {
+    "symbol": "EWYBUSDT",
+    "type": "SHORT",
+    "entry": 144.12,
+    "sl": 144.67453,
+    "tp": 143.01094,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "RENDERUSDT_LONG_1.0850": {
+    "symbol": "RENDERUSDT",
+    "type": "LONG",
+    "entry": 1.085,
+    "sl": 1.074924,
+    "tp": 1.105152,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "MORPHOUSDT_LONG_1.2580": {
+    "symbol": "MORPHOUSDT",
+    "type": "LONG",
+    "entry": 1.258,
+    "sl": 1.22877,
+    "tp": 1.3164600000000002,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "RAYUSDT_LONG_1.2074": {
+    "symbol": "RAYUSDT",
+    "type": "LONG",
+    "entry": 1.2074,
+    "sl": 1.2036951,
+    "tp": 1.2148098,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "SKHYBUSDT_SHORT_124.9500": {
+    "symbol": "SKHYBUSDT",
+    "type": "SHORT",
+    "entry": 124.95,
+    "sl": 125.73561,
+    "tp": 123.37878000000002,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "PENGUUSDT_LONG_0.0035": {
+    "symbol": "PENGUUSDT",
+    "type": "LONG",
+    "entry": 0.003482,
+    "sl": 0.003473523,
+    "tp": 0.0034989539999999994,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "TIAUSDT_LONG_0.2539": {
+    "symbol": "TIAUSDT",
+    "type": "LONG",
+    "entry": 0.2539,
+    "sl": 0.2532465,
+    "tp": 0.2552070000000001,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "XECUSDT_LONG_0.0000": {
+    "symbol": "XECUSDT",
+    "type": "LONG",
+    "entry": 4.77e-06,
+    "sl": 4.74525e-06,
+    "tp": 4.8195e-06,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "JUPUSDT_LONG_0.2078": {
+    "symbol": "JUPUSDT",
+    "type": "LONG",
+    "entry": 0.2078,
+    "sl": 0.2069928,
+    "tp": 0.20941440000000003,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "CRVUSDT_LONG_0.1306": {
+    "symbol": "CRVUSDT",
+    "type": "LONG",
+    "entry": 0.1306,
+    "sl": 0.12967019999999999,
+    "tp": 0.1324596,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  },
+  "JASMYUSDT_LONG_0.0028": {
+    "symbol": "JASMYUSDT",
+    "type": "LONG",
+    "entry": 0.00278,
+    "sl": 0.0027472499999999997,
+    "tp": 0.0028455000000000004,
+    "status": "PENDING",
+    "time": "2026-12-07 16:00"
+  }
+}
