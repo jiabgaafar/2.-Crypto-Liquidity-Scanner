@@ -21,7 +21,7 @@ jobs:
           python-version: "3.10"
 
       - name: Install dependencies
-        # 🔴 تثبيت المكتبات المطلوبة (بما فيها smartmoneyconcepts)
+        # 🔴 تثبيت المكتبات المطلوبة
         run: pip install requests pandas smartmoneyconcepts
 
       - name: Run ICT Scanner
@@ -30,11 +30,11 @@ jobs:
           CHAT_ID: ${{ secrets.CHAT_ID }}
         run: python ict_scanner.py
 
-      # حفظ الذاكرة لمنع تكرار الإشارات
+      # 🔴 حفظ الذاكرة ونتائج الأداء لمنع ضياعها
       - name: Commit and Push Cache
         run: |
           git config --global user.name "GitHub Actions Bot"
           git config --global user.email "actions@github.com"
-          git add ict_cache.json
-          git commit -m "Update ICT cache [skip ci]" || echo "No changes to commit"
+          git add ict_cache.json performance.json
+          git commit -m "Update ICT cache & performance [skip ci]" || echo "No changes to commit"
           git push
