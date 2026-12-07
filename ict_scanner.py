@@ -3,7 +3,8 @@ import json
 import time
 import requests
 import pandas as pd
-from datetime import datetime, timezone
+from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from smartmoneyconcepts import smc
 
 # ==========================================
@@ -16,7 +17,15 @@ CACHE_FILE = "ict_cache.json"
 
 BINANCE_BASE = "https://data-api.binance.vision"
 TIMEFRAME = "15m" 
-SYMBOL = "BTCUSDT" 
+COOLDOWN_SECONDS = 3600 # منع تكرار نفس الإشارة لمدة ساعة
+
+STABLE_COINS = {
+    "USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDE", "USDP", "USDD", "EUR", 
+    "USD1", "BFUSD", "RWUSD", "PYUSD", "AEUR", "XUSD", "USDJ", "VAI", "FRAX", "RLUSD"
+}
+
+session = requests.Session()
+session.headers.update({"User-Agent": "Mozilla/5.0 ICT_Scanner/3.0"})
 
 # ==========================================
 # 🛠️ الدوال المساعدة
@@ -39,14 +48,36 @@ def send_telegram(message):
             session.post(url, json={"chat_id": cid, "text": message, "parse_mode": "HTML", "disable_web_page_preview": True}, timeout=15)
         except Exception as e:
             print(f"خطأ إرسال: {e}")
-        time.sleep(1)
+        time.sleep(1.5)
 
-session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 ICT_Scanner/1.1"})
+def format_money(amount):
+    if amount >= 1_000_000_000: return f"${amount/1_000_000_000:.2f}B"
+    if amount >= 1_000_000: return f"${amount/1_000_000:.2f}M"
+    if amount >= 1_000: return f"${amount/1_000:.1f}K"
+    return f"${amount:.0f}"
 
-def get_klines(symbol, interval, limit=200):
+def get_top_symbols():
     try:
-        res = session.get(f"{BINANCE_BASE}/api/v3/klines", params={"symbol": symbol, "interval": interval, "limit": limit}, timeout=10)
+        res = session.get(f"{BINANCE_BASE}/api/v3/ticker/24hr", timeout=15)
+        res.raise_for_status()
+        tickers = res.json()
+        
+        valid = []
+        for t in tickers:
+            if not t["symbol"].endswith("USDT"): continue
+            base = t["symbol"].replace("USDT", "")
+            if base in STABLE_COINS: continue
+            valid.append(t)
+            
+        valid.sort(key=lambda x: float(x["quoteVolume"]), reverse=True)
+        return [t["symbol"] for t in valid[:100]]
+    except Exception as e:
+        print(f"فشل جلب العملات: {e}")
+        return []
+
+def get_klines(symbol):
+    try:
+        res = session.get(f"{BINANCE_BASE}/api/v3/klines", params={"symbol": symbol, "interval": TIMEFRAME, "limit": 200}, timeout=10)
         if res.status_code != 200: return None
         data = res.json()
         df = pd.DataFrame(data, columns=['time', 'open', 'high', 'low', 'close', 'volume', 'close_time', 'qav', 'num_trades', 'tbbav', 'tbqav', 'ignore'])
@@ -54,36 +85,31 @@ def get_klines(symbol, interval, limit=200):
         for col in ['open', 'high', 'low', 'close', 'volume']:
             df[col] = df[col].astype(float)
         return df
-    except Exception as e:
-        print(f"فشل جلب الشموع: {e}")
+    except Exception:
         return None
 
 # ==========================================
-# 🧠 منطق ICT (SMC) - المصحح
+# 🧠 منطق ICT (SMC)
 # ==========================================
-def analyze_ict(symbol, df):
-    try:
-        # 1. اكتشاف FVG (فجوات القيمة العادلة)
-        fvg = smc.fvg(df, join_consecutive=True)
-        
-        # تصفية الشموع التي تحتوي على FVG فقط
-        recent_fvgs = fvg.dropna(subset=['FVG'])
-        if recent_fvgs.empty:
-            return None
+def analyze_ict(symbol):
+    df = get_klines(symbol)
+    if df is None or len(df) < 50: return None
 
-        # آخر FVG تم اكتشافه
+    try:
+        fvg = smc.fvg(df, join_consecutive=True)
+        recent_fvgs = fvg.dropna(subset=['FVG'])
+        if recent_fvgs.empty: return None
+
         last_fvg = recent_fvgs.iloc[-1]
-        
-        # تحويل النوع إلى float لضمان عدم حدوث خطأ
         fvg_type = float(last_fvg['FVG'])
         current_price = float(df['close'].iloc[-1])
 
-        if fvg_type == 1: # FVG صاعد (دعم) -> شراء
+        if fvg_type == 1:
             entry = float(last_fvg['Top'])
             sl = float(last_fvg['Bottom']) - (float(last_fvg['Bottom']) * 0.001)
             tp = entry + (entry - sl) * 2
             signal = "LONG"
-        elif fvg_type == -1: # FVG هابط (مقاومة) -> بيع
+        elif fvg_type == -1:
             entry = float(last_fvg['Bottom'])
             sl = float(last_fvg['Top']) + (float(last_fvg['Top']) * 0.001)
             tp = entry - (sl - entry) * 2
@@ -91,9 +117,11 @@ def analyze_ict(symbol, df):
         else:
             return None
 
-        # التأكد من أن السعر لم يبتعد كثيراً عن منطقة الدخول (أقل من 0.5%)
         if abs(current_price - entry) / entry > 0.005:
             return None
+
+        ticker_data = session.get(f"{BINANCE_BASE}/api/v3/ticker/24hr", params={"symbol": symbol}, timeout=5).json()
+        vol = float(ticker_data.get('quoteVolume', 0))
 
         return {
             "symbol": symbol,
@@ -101,51 +129,70 @@ def analyze_ict(symbol, df):
             "entry": entry,
             "sl": sl,
             "tp": tp,
+            "vol": vol,
             "time": df['time'].iloc[-1].strftime("%Y-%m-%d %H:%M")
         }
-    except Exception as e:
-        print(f"خطأ في تحليل ICT: {e}")
+    except Exception:
         return None
 
 # ==========================================
 # 🚀 التشغيل الرئيسي
 # ==========================================
 def main():
-    print("🎯 بدء ماسح ICT...")
+    print("🎯 بدء ماسح ICT (أعلى 100 عملة - إرسال كل الإشارات)...")
     cache = load_cache()
     now = time.time()
 
-    df = get_klines(SYMBOL, TIMEFRAME)
-    if df is None or len(df) < 50:
-        print("لا توجد بيانات كافية.")
+    symbols = get_top_symbols()
+    if not symbols:
+        print("لا توجد عملات للفحص.")
         return
 
-    signal = analyze_ict(SYMBOL, df)
-    if signal:
-        cache_key = f"{signal['symbol']}_{signal['signal']}_{signal['entry']:.2f}"
-        if cache_key in cache and now - cache[cache_key] < 3600:
-            print("إشارة مكررة، تم تجاهلها.")
-            return
+    print(f"🔍 جاري فحص {len(symbols)} عملة...")
+    results = []
 
-        icon = "🚀" if signal['signal'] == "LONG" else "🩸"
-        title = "شراء (LONG)" if signal['signal'] == "LONG" else "بيع (SHORT)"
+    with ThreadPoolExecutor(max_workers=10) as executor:
+        futures = {executor.submit(analyze_ict, sym): sym for sym in symbols}
+        for future in as_completed(futures):
+            res = future.result()
+            if res:
+                results.append(res)
+
+    # ترتيب النتائج حسب أعلى سيولة (لإعطاء الأولوية للعملات الكبيرة في العرض)
+    results.sort(key=lambda x: x['vol'], reverse=True)
+
+    alerts_sent = 0
+    for r in results:
+        cache_key = f"{r['symbol']}_{r['signal']}_{r['entry']:.4f}"
+        if cache_key in cache and now - cache[cache_key] < COOLDOWN_SECONDS:
+            continue
+
+        icon = "🚀" if r['signal'] == "LONG" else "🩸"
+        title = "شراء (LONG)" if r['signal'] == "LONG" else "بيع (SHORT)"
         
         msg = (
-            f"{icon} <b>إشارة ICT • {title} • {signal['symbol']}</b>\n"
+            f"{icon} <b>إشارة ICT • {title} • {r['symbol']}</b>\n"
             f"━━━━━━━━━━━━━━━━━━\n"
             f"⏱️ <b>الفريم:</b> {TIMEFRAME}\n"
-            f"💵 <b>الدخول:</b> <code>{signal['entry']:.2f}</code>\n"
-            f"🛑 <b>وقف الخسارة (SL):</b> <code>{signal['sl']:.2f}</code>\n"
-            f"🎯 <b>أخذ الربح (TP):</b> <code>{signal['tp']:.2f}</code>\n"
-            f"📅 <b>الوقت:</b> {signal['time']} UTC"
+            f"💵 <b>الدخول:</b> <code>{r['entry']:.4f}</code>\n"
+            f"🛑 <b>وقف الخسارة:</b> <code>{r['sl']:.4f}</code>\n"
+            f"🎯 <b>أخذ الربح:</b> <code>{r['tp']:.4f}</code>\n"
+            f"💧 <b>سيولة 24س:</b> {format_money(r['vol'])}\n"
+            f"📅 <b>الوقت:</b> {r['time']} UTC"
         )
         send_telegram(msg)
-        print(f"✅ تم إرسال إشارة {signal['signal']} لـ {signal['symbol']}")
+        alerts_sent += 1
         
         cache[cache_key] = now
         save_cache(cache)
-    else:
-        print("ℹ️ لا توجد فرص ICT حالياً.")
+        time.sleep(2) # تأخير بسيط لمنع حظر تيليجرام
+
+    if alerts_sent == 0:
+        print("ℹ️ لا توجد فرص ICT حالياً في أعلى 100 عملة.")
+        if os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
+            send_telegram("✅ <b>ماسح ICT يعمل!</b>\nتم فحص أعلى 100 عملة، ولا توجد فرص FVG حالياً.")
+
+    print(f"✅ انتهى التشغيل. تم فحص {len(symbols)} عملة. تم إرسال {alerts_sent} إشارات.")
 
 if __name__ == "__main__":
     main()
