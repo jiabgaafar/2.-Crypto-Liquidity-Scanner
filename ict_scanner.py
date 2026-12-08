@@ -17,7 +17,7 @@ CACHE_FILE = "ict_cache.json"
 
 BINANCE_BASE = "https://data-api.binance.vision"
 COOLDOWN_SECONDS = 7200 
-MIN_QUALITY_SCORE = 70 # 🔴 الحد الأدنى لقبول الإشارة (الدرجة A فقط)
+MIN_QUALITY_SCORE = 70 
 
 BLACKLIST = {
     "USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDE", "USDP", "USDD", "EUR", 
@@ -26,11 +26,8 @@ BLACKLIST = {
 }
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 ICT_Elite_Scanner/3.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 ICT_Elite_Scanner/4.0 (Fixed)"})
 
-# ==========================================
-# 🛠️ الدوال المساعدة
-# ==========================================
 def format_price(price):
     if price >= 100: return f"{price:,.2f}"
     elif price >= 1: return f"{price:.4f}"
@@ -53,15 +50,9 @@ def send_telegram(message):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
     for cid in CHAT_IDS:
         try:
-            res = session.post(url, json={"chat_id": cid, "text": message, "parse_mode": "HTML", "disable_web_page_preview": True}, timeout=15)
-            # معالجة الحظر المؤقت من تيليجرام إذا أرسلنا إشارات كثيرة
-            if res.status_code == 429:
-                retry = res.json().get("parameters", {}).get("retry_after", 5)
-                print(f"⚠️ حظر مؤقت من تيليجرام، انتظار {retry} ثانية...")
-                time.sleep(retry)
-                session.post(url, json={"chat_id": cid, "text": message, "parse_mode": "HTML"}, timeout=15)
+            session.post(url, json={"chat_id": cid, "text": message, "parse_mode": "HTML", "disable_web_page_preview": True}, timeout=15)
         except: pass
-        time.sleep(1.5) # تأخير بين كل رسالة وأخرى لحماية البوت من الحظر
+        time.sleep(1.5)
 
 def format_money(amount):
     if amount >= 1_000_000_000: return f"${amount/1_000_000_000:.2f}B"
@@ -91,7 +82,6 @@ def get_klines(symbol, interval, limit=100):
         if res.status_code == 429:
             time.sleep(2)
             res = session.get(f"{BINANCE_BASE}/api/v3/klines", params={"symbol": symbol, "interval": interval, "limit": limit}, timeout=10)
-        
         if res.status_code != 200: return None
         data = res.json()
         df = pd.DataFrame(data, columns=['time', 'open', 'high', 'low', 'close', 'volume', 'close_time', 'qav', 'num_trades', 'tbbav', 'tbqav', 'ignore'])
@@ -100,12 +90,8 @@ def get_klines(symbol, interval, limit=100):
         return df
     except: return None
 
-# ==========================================
-# 🏆 نظام تقييم الجودة (Quality Score)
-# ==========================================
 def calculate_quality_score(df_4h, active_ob, entry, sl, tp, vol):
     score = 0
-    # 1. قوة الاتجاه
     ema_50 = df_4h['close'].ewm(span=50, adjust=False).mean()
     current_price = df_4h['close'].iloc[-1]
     distance = abs(current_price - ema_50.iloc[-1]) / current_price
@@ -113,14 +99,12 @@ def calculate_quality_score(df_4h, active_ob, entry, sl, tp, vol):
     elif distance > 0.01: score += 10
     else: score += 5
 
-    # 2. قوة بلوك الأوامر
     ob_height = active_ob['Top'] - active_ob['Bottom']
     atr = (df_4h['high'] - df_4h['low']).rolling(14).mean().iloc[-1]
     if ob_height > (atr * 0.5): score += 30
     elif ob_height > (atr * 0.2): score += 20
     else: score += 10
 
-    # 3. R:R
     risk = abs(entry - sl)
     reward = abs(tp - entry)
     if risk == 0: return 0
@@ -129,18 +113,13 @@ def calculate_quality_score(df_4h, active_ob, entry, sl, tp, vol):
     elif rr >= 2.0: score += 10
     elif rr >= 1.5: score += 5
 
-    # 4. السيولة
     if vol >= 100_000_000: score += 15
     elif vol >= 50_000_000: score += 10
     elif vol >= 20_000_000: score += 5
 
-    # 5. كفاءة الارتداد
     score += 20
     return score
 
-# ==========================================
-# 🧠 منطق ICT
-# ==========================================
 def analyze_ict_ob(symbol):
     try:
         df_4h = get_klines(symbol, "4h", 50)
@@ -177,19 +156,27 @@ def analyze_ict_ob(symbol):
         signal, tp = None, None
         swing_points = df_15m.dropna(subset=['HighLow'])
 
+        # 🔴 التعديل الجديد: نطلب تأكيد الكسر (شمعة تغلق أسفل/أعلى البلوك)
+        last_candle_close = df_15m['close'].iloc[-2] # الشمعة المغلقة السابقة
+        last_candle_open = df_15m['open'].iloc[-2]
+
         if trend_4h == "BULLISH" and current_price <= ob_top and current_price >= ob_bottom * 0.99:
-            signal = "LONG"
-            entry, sl = ob_top, ob_bottom * 0.99
-            risk = entry - sl
-            highs = swing_points[(swing_points['HighLow'] == 1) & (swing_points['Level'] > entry)]
-            tp = float(highs['Level'].iloc[-1]) if not highs.empty else entry + (risk * 2)
+            # شرط إضافي: ننتظر شمعة خضراء تغلق فوق منتصف البلوك لضمان الارتداد
+            if last_candle_close > last_candle_open and last_candle_close > ((ob_top + ob_bottom) / 2):
+                signal = "LONG"
+                entry, sl = ob_top, ob_bottom * 0.99
+                risk = entry - sl
+                highs = swing_points[(swing_points['HighLow'] == 1) & (swing_points['Level'] > entry)]
+                tp = float(highs['Level'].iloc[-1]) if not highs.empty else entry + (risk * 2)
 
         elif trend_4h == "BEARISH" and current_price >= ob_bottom and current_price <= ob_top * 1.01:
-            signal = "SHORT"
-            entry, sl = ob_bottom, ob_top * 1.01
-            risk = sl - entry
-            lows = swing_points[(swing_points['HighLow'] == -1) & (swing_points['Level'] < entry)]
-            tp = float(lows['Level'].iloc[-1]) if not lows.empty else entry - (risk * 2)
+            # شرط إضافي: ننتظر شمعة حمراء تغلق تحت منتصف البلوك لضمان الكسر
+            if last_candle_close < last_candle_open and last_candle_close < ((ob_top + ob_bottom) / 2):
+                signal = "SHORT"
+                entry, sl = ob_bottom, ob_top * 1.01
+                risk = sl - entry
+                lows = swing_points[(swing_points['HighLow'] == -1) & (swing_points['Level'] < entry)]
+                tp = float(lows['Level'].iloc[-1]) if not lows.empty else entry - (risk * 2)
 
         if not signal or not tp: return None
         
@@ -200,8 +187,6 @@ def analyze_ict_ob(symbol):
         vol = float(ticker_data.get('quoteVolume', 0))
 
         quality = calculate_quality_score(df_4h, active_ob, entry, sl, tp, vol)
-        
-        # فلترة الإشارات: لا نرسل إلا إذا كانت الجودة 70 فأعلى
         if quality < MIN_QUALITY_SCORE: return None
 
         return {
@@ -213,39 +198,28 @@ def analyze_ict_ob(symbol):
     except Exception:
         return None
 
-# ==========================================
-# 🚀 التشغيل الرئيسي
-# ==========================================
 def main():
-    print("🎯 بدء الماسح الشامل (النخبة A+ فقط - بدون حد أقصى)...")
+    print("🎯 بدء الماسح الشامل (مع تأكيد الكسر)...")
     cache = load_cache()
     now = time.time()
     symbols = get_all_symbols()
     
-    print(f"🔍 جاري فحص {len(symbols)} عملة...")
     results = []
-    
     with ThreadPoolExecutor(max_workers=5) as executor:
         futures = {executor.submit(analyze_ict_ob, sym): sym for sym in symbols}
         for future in as_completed(futures):
             res = future.result()
             if res: results.append(res)
 
-    # ترتيب النتائج حسب الجودة (الأعلى أولاً)، ثم السيولة
     results.sort(key=lambda x: (x['quality'], x['vol']), reverse=True)
 
     alerts_sent = 0
     for r in results:
-        # 🔴 تم إزالة شرط الحد الأقصى (MAX_ALERTS)
-        
         cache_key = f"{r['symbol']}_{r['signal']}_{r['entry']:.4f}"
         if cache_key in cache and now - cache[cache_key] < COOLDOWN_SECONDS: continue
 
-        # التقييم اللفظي
-        if r['quality'] >= 85: 
-            grade = "🔥 A+ (ذهبية)"
-        else: 
-            grade = "✅ A (قوية جداً)"
+        if r['quality'] >= 85: grade = "🔥 A+ (ذهبية)"
+        else: grade = "✅ A (قوية جداً)"
 
         icon = "🚀" if r['signal'] == "LONG" else "🩸"
         title = "شراء (LONG)" if r['signal'] == "LONG" else "بيع (SHORT)"
@@ -265,7 +239,7 @@ def main():
         cache[cache_key] = now
         save_cache(cache)
         alerts_sent += 1
-        time.sleep(2) # تأخير إجباري بين كل إشارة لعدم حظر تيليجرام
+        time.sleep(2)
 
     print(f"✅ انتهى التشغيل. تم فحص {len(symbols)} عملة. تم إرسال {alerts_sent} إشارة نخبة.")
 
