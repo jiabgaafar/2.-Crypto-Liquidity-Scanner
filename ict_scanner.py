@@ -13,7 +13,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 RAW_CHAT_IDS = os.getenv("CHAT_ID", "").strip()
 CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
+
 CACHE_FILE = "ict_cache.json"
+TRADES_FILE = "ict_trades.json" # ملف تتبع الصفقات
 
 BINANCE_BASE = "https://data-api.binance.vision"
 TIMEFRAME = "15m" 
@@ -27,7 +29,7 @@ BLACKLIST = {
 }
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 ICT_OB_Sniper/3.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 ICT_Tracker/5.0"})
 
 # ==========================================
 # 🛠️ الدوال المساعدة
@@ -44,15 +46,15 @@ def format_money(amount):
     if amount >= 1_000: return f"${amount/1_000:.1f}K"
     return f"${amount:.0f}"
 
-def load_cache():
-    if os.path.exists(CACHE_FILE):
+def load_json(filepath):
+    if os.path.exists(filepath):
         try:
-            with open(CACHE_FILE, "r") as f: return json.load(f)
+            with open(filepath, "r") as f: return json.load(f)
         except: return {}
     return {}
 
-def save_cache(cache):
-    with open(CACHE_FILE, "w") as f: json.dump(cache, f, ensure_ascii=False, indent=2)
+def save_json(filepath, data):
+    with open(filepath, "w") as f: json.dump(data, f, ensure_ascii=False, indent=2)
 
 def send_telegram(message):
     if not BOT_TOKEN or not CHAT_IDS: return
@@ -94,16 +96,99 @@ def get_klines(symbol, interval, limit=100):
     except: return None
 
 # ==========================================
+# 📊 نظام تتبع الصفقات (Trade Tracker)
+# ==========================================
+def monitor_open_trades():
+    """فحص الصفقات المفتوحة ومعرفة من ضرب الهدف ومن ضرب الوقف"""
+    print("🔍 جاري مراقبة الصفقات المفتوحة...")
+    trades_data = load_json(TRADES_FILE)
+    
+    if "active" not in trades_data: trades_data["active"] = {}
+    if "stats" not in trades_data: trades_data["stats"] = {"wins": 0, "losses": 0}
+    
+    active_trades = trades_data["active"]
+    closed_trades_to_remove = []
+
+    for trade_id, trade in active_trades.items():
+        symbol = trade["symbol"]
+        df = get_klines(symbol, TIMEFRAME, limit=20)
+        if df is None: continue
+
+        # نفحص الشموع التي جاءت بعد وقت الإشارة
+        for i in range(len(df)-1, -1, -1):
+            row = df.iloc[i]
+            candle_time = row['time'].strftime("%Y-%m-%d %H:%M")
+            if candle_time < trade["time"]: break # توقفنا عند وقت الإشارة
+
+            high = row['high']
+            low = row['low']
+            
+            if trade["type"] == "LONG":
+                if low <= trade["sl"]:
+                    # ضرب وقف الخسارة
+                    trades_data["stats"]["losses"] += 1
+                    msg = f"🔴 <b>ضرب وقف الخسارة (LOSS) • {symbol}</b>\n━━━━━━━━━━━━━━━━━━\n💵 الدخول: <code>{format_price(trade['entry'])}</code>\n🛑 الوقف: <code>{format_price(trade['sl'])}</code>\n📊 <b>الإحصائيات:</b> 🟢 {trades_data['stats']['wins']} ربح | 🔴 {trades_data['stats']['losses']} خسارة"
+                    send_telegram(msg)
+                    closed_trades_to_remove.append(trade_id)
+                    break
+                elif high >= trade["tp"]:
+                    # تحقق الهدف
+                    trades_data["stats"]["wins"] += 1
+                    msg = f"🟢 <b>تحقق الهدف (WIN) • {symbol}</b>\n━━━━━━━━━━━━━━━━━━\n💵 الدخول: <code>{format_price(trade['entry'])}</code>\n🎯 الهدف: <code>{format_price(trade['tp'])}</code>\n📊 <b>الإحصائيات:</b> 🟢 {trades_data['stats']['wins']} ربح | 🔴 {trades_data['stats']['losses']} خسارة"
+                    send_telegram(msg)
+                    closed_trades_to_remove.append(trade_id)
+                    break
+
+            elif trade["type"] == "SHORT":
+                if high >= trade["sl"]:
+                    trades_data["stats"]["losses"] += 1
+                    msg = f"🔴 <b>ضرب وقف الخسارة (LOSS) • {symbol}</b>\n━━━━━━━━━━━━━━━━━━\n💵 الدخول: <code>{format_price(trade['entry'])}</code>\n🛑 الوقف: <code>{format_price(trade['sl'])}</code>\n📊 <b>الإحصائيات:</b> 🟢 {trades_data['stats']['wins']} ربح | 🔴 {trades_data['stats']['losses']} خسارة"
+                    send_telegram(msg)
+                    closed_trades_to_remove.append(trade_id)
+                    break
+                elif low <= trade["tp"]:
+                    trades_data["stats"]["wins"] += 1
+                    msg = f"🟢 <b>تحقق الهدف (WIN) • {symbol}</b>\n━━━━━━━━━━━━━━━━━━\n💵 الدخول: <code>{format_price(trade['entry'])}</code>\n🎯 الهدف: <code>{format_price(trade['tp'])}</code>\n📊 <b>الإحصائيات:</b> 🟢 {trades_data['stats']['wins']} ربح | 🔴 {trades_data['stats']['losses']} خسارة"
+                    send_telegram(msg)
+                    closed_trades_to_remove.append(trade_id)
+                    break
+
+    # إزالة الصفقات المغلقة
+    for trade_id in closed_trades_to_remove:
+        del active_trades[trade_id]
+
+    save_json(TRADES_FILE, trades_data)
+
+# ==========================================
+# 🧠 فحص الاتجاه العام (MTF Filter)
+# ==========================================
+def check_higher_timeframe_trend(symbol, signal_type):
+    try:
+        df_1h = get_klines(symbol, "1h", limit=50)
+        if df_1h is None: return False
+        ema_1h = df_1h['close'].ewm(span=50, adjust=False).mean().iloc[-1]
+        trend_1h = "BULLISH" if df_1h['close'].iloc[-1] > ema_1h else "BEARISH"
+
+        df_4h = get_klines(symbol, "4h", limit=50)
+        if df_4h is None: return False
+        ema_4h = df_4h['close'].ewm(span=50, adjust=False).mean().iloc[-1]
+        trend_4h = "BULLISH" if df_4h['close'].iloc[-1] > ema_4h else "BEARISH"
+
+        if signal_type == "LONG" and trend_1h == "BULLISH" and trend_4h == "BULLISH": return True
+        if signal_type == "SHORT" and trend_1h == "BEARISH" and trend_4h == "BEARISH": return True
+        return False
+    except: return False
+
+# ==========================================
 # 🧠 منطق ICT (Sweep + MSS + FVG + OB)
 # ==========================================
 def get_order_block(df, mss_index, is_long):
-    """البحث عن آخر شمعة عكسية قبل كسر الهيكل (Order Block)"""
     start = max(0, mss_index - 10)
     for i in range(mss_index - 1, start, -1):
         row = df.iloc[i]
-        if is_long and row['close'] < row['open']: # شمعة حمراء قبل الاندفاع الصاعد
+        if is_long and row['close'] < row['open']:
             return {"top": row['high'], "bottom": row['low'], "idx": i}
-        elif not is_long and row['close'] > row['open']: # شمعة خضراء قبل الاندفاع الهابط
+        elif not is_long and row['close'] > row['open']:
             return {"top": row['high'], "bottom": row['low'], "idx": i}
     return None
 
@@ -112,11 +197,9 @@ def analyze_ict(symbol):
     if df is None or len(df) < 50: return None
 
     try:
-        # إضافة أعمدة مساعدة
         df['is_bullish'] = df['close'] > df['open']
         df['is_bearish'] = df['close'] < df['open']
         
-        # 1. تحديد السوينغ
         window = 3
         df['swing_high'] = df['high'].rolling(window*2+1, center=True).max()
         df['swing_low'] = df['low'].rolling(window*2+1, center=True).min()
@@ -127,79 +210,47 @@ def analyze_ict(symbol):
         if last_swing_low is None or last_swing_high is None: return None
 
         current_price = df['close'].iloc[-1]
-        
-        # البحث في آخر 15 شمعة عن النموذج
         start_idx = len(df) - 15
+        
         signal = None
-        entry = current_price
-        sl = None
-        tp = None
-        ob_info = None
+        entry, sl, tp, ob_info = None, None, None, None
 
         for i in range(start_idx, len(df) - 1):
-            # --- حالة الشراء (LONG) ---
-            # أ) سحب سيولة أسفل قاع سابق
             if df['low'].iloc[i] < last_swing_low and df['close'].iloc[i] > last_swing_low:
-                # ب) البحث عن كسر هيكل (MSS) في الشموع التالية
                 for j in range(i+1, min(i+5, len(df))):
                     if df['close'].iloc[j] > last_swing_high:
-                        # ج) البحث عن بلوك أوامر (OB) قبل الكسر
                         ob = get_order_block(df, j, is_long=True)
-                        # د) البحث عن فجوة (FVG) في نفس منطقة الكسر
-                        fvg_found = False
-                        if j >= 2 and df['low'].iloc[j] > df['high'].iloc[j-2]:
-                            fvg_found = True
-                            
-                        if ob and fvg_found:
-                            # تأكيد أن السعر الحالي قريب من مناطق الدخول (الفجوة أو البلوك)
-                            if ob['bottom'] <= current_price <= ob['top'] * 1.01:
-                                signal = "LONG"
-                                entry = current_price
-                                sl = ob['bottom'] * 0.995 # وقف الخسارة أسفل البلوك
-                                risk = entry - sl
-                                tp = entry + (risk * 2.0)
-                                ob_info = ob
-                                break
+                        fvg_found = (j >= 2 and df['low'].iloc[j] > df['high'].iloc[j-2])
+                        
+                        if ob and fvg_found and (ob['bottom'] <= current_price <= ob['top'] * 1.01):
+                            signal, entry, ob_info = "LONG", current_price, ob
+                            sl, tp = ob['bottom'] * 0.995, entry + (entry - ob['bottom'] * 0.995) * 2.0
+                            break
                 if signal: break
 
-            # --- حالة البيع (SHORT) ---
-            # أ) سحب سيولة أعلى قمة سابقة
             elif df['high'].iloc[i] > last_swing_high and df['close'].iloc[i] < last_swing_high:
-                # ب) البحث عن كسر هيكل (MSS) لأسفل
                 for j in range(i+1, min(i+5, len(df))):
                     if df['close'].iloc[j] < last_swing_low:
-                        # ج) البحث عن بلوك أوامر قبل الكسر
                         ob = get_order_block(df, j, is_long=False)
-                        # د) البحث عن فجوة هابطة
-                        fvg_found = False
-                        if j >= 2 and df['high'].iloc[j] < df['low'].iloc[j-2]:
-                            fvg_found = True
-                            
-                        if ob and fvg_found:
-                            if ob['bottom'] * 0.99 <= current_price <= ob['top']:
-                                signal = "SHORT"
-                                entry = current_price
-                                sl = ob['top'] * 1.005 # وقف الخسارة فوق البلوك
-                                risk = sl - entry
-                                tp = entry - (risk * 2.0)
-                                ob_info = ob
-                                break
+                        fvg_found = (j >= 2 and df['high'].iloc[j] < df['low'].iloc[j-2])
+                        
+                        if ob and fvg_found and (ob['bottom'] * 0.99 <= current_price <= ob['top']):
+                            signal, entry, ob_info = "SHORT", current_price, ob
+                            sl, tp = ob['top'] * 1.005, entry - (ob['top'] * 1.005 - entry) * 2.0
+                            break
                 if signal: break
 
         if not signal: return None
+
+        is_aligned = check_higher_timeframe_trend(symbol, signal)
+        if not is_aligned: return None
 
         ticker = session.get(f"{BINANCE_BASE}/api/v3/ticker/24hr", params={"symbol": symbol}, timeout=5).json()
         vol = float(ticker.get('quoteVolume', 0))
 
         return {
-            "symbol": symbol,
-            "signal": signal,
-            "entry": entry,
-            "sl": sl,
-            "tp": tp,
-            "vol": vol,
-            "ob_top": ob_info['top'],
-            "ob_bottom": ob_info['bottom'],
+            "symbol": symbol, "signal": signal, "entry": entry, "sl": sl, "tp": tp, "vol": vol,
+            "ob_top": ob_info['top'], "ob_bottom": ob_info['bottom'],
             "time": df['time'].iloc[-1].strftime("%Y-%m-%d %H:%M")
         }
 
@@ -210,8 +261,16 @@ def analyze_ict(symbol):
 # 🚀 التشغيل الرئيسي
 # ==========================================
 def main():
-    print("🎯 بدء قناص ICT (Sweep + MSS + FVG + OB)...")
-    cache = load_cache()
+    print("🎯 بدء قناص ICT (تتبع الصفقات + MTF)...")
+    
+    # 1. مراقبة الصفقات القديمة أولاً
+    monitor_open_trades()
+
+    # 2. البحث عن صفقات جديدة
+    cache = load_json(CACHE_FILE)
+    trades_data = load_json(TRADES_FILE)
+    if "active" not in trades_data: trades_data["active"] = {}
+
     now = time.time()
     symbols = get_top_symbols()
     
@@ -239,9 +298,10 @@ def main():
         rr = reward / risk if risk > 0 else 0
 
         msg = (
-            f"{icon} <b>إشارة ICT المتقدمة (OB) • {title} • {r['symbol']}</b>\n"
+            f"{icon} <b>إشارة ICT نخبوية • {title} • {r['symbol']}</b>\n"
             f"━━━━━━━━━━━━━━━━━━\n"
             f"📊 <b>الفريم:</b> {TIMEFRAME}\n"
+            f"📈 <b>الاتجاه العام:</b> 1H & 4H متوافقان ✅\n"
             f"🛡️ <b>بلوك الأوامر (OB):</b> <code>{format_price(r['ob_bottom'])} - {format_price(r['ob_top'])}</code>\n"
             f"💵 <b>الدخول:</b> <code>{format_price(r['entry'])}</code>\n"
             f"🛑 <b>وقف الخسارة:</b> <code>{format_price(r['sl'])}</code>\n"
@@ -252,12 +312,26 @@ def main():
         )
         send_telegram(msg)
         
+        # حفظ الإشارة في ذاكرة التكرار
         cache[cache_key] = now
-        save_cache(cache)
+        save_json(CACHE_FILE, cache)
+
+        # 🔴 إضافة الصفقة إلى ملف المتابعة
+        trade_id = f"{r['symbol']}_{int(now)}"
+        trades_data["active"][trade_id] = {
+            "symbol": r['symbol'],
+            "type": r['signal'],
+            "entry": r['entry'],
+            "sl": r['sl'],
+            "tp": r['tp'],
+            "time": r['time']
+        }
+        
         alerts_sent += 1
         time.sleep(2)
 
-    print(f"✅ انتهى التشغيل. تم إرسال {alerts_sent} إشارات.")
+    save_json(TRADES_FILE, trades_data)
+    print(f"✅ انتهى التشغيل. تم إرسال {alerts_sent} إشارات جديدة.")
 
 if __name__ == "__main__":
     main()
