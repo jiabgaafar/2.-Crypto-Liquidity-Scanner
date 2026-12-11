@@ -10,11 +10,17 @@ RAW_CHAT_IDS = os.getenv("CHAT_ID", "").strip()
 CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
 CACHE_FILE = "arabic_news_cache.json"
 
-# 🔴 المصدر الجديد: أخبار Cointelegraph باللغة العربية عبر RSS
-RSS_FEED_URL = "https://ar.cointelegraph.com/rss"
+# 🔴 المصدر الجديد: Investing.com (أخبار مالية عامة)
+RSS_FEED_URL = "https://www.investing.com/rss/news_301.rss"
+
+# 🔴 الكلمات المفتاحية لفلترة أخبار الكريبتو
+CRYPTO_KEYWORDS = [
+    "بيتكوين", "إيثيريوم", "عملة رقمية", "عملات رقمية", "كريبتو", "بلوكشين", 
+    "bitcoin", "ethereum", "crypto", "blockchain", "binance", "coinbase"
+]
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 ArabicCryptoNewsBot/2.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 ArabicCryptoNewsBot/3.0"})
 
 def load_cache():
     if os.path.exists(CACHE_FILE):
@@ -48,29 +54,42 @@ def send_telegram(message):
         time.sleep(1.5)
     return success
 
+def is_crypto_news(title):
+    """التحقق مما إذا كان العنوان يحتوي على كلمات مفتاحية للكريبتو"""
+    title_lower = title.lower()
+    for kw in CRYPTO_KEYWORDS:
+        if kw in title_lower:
+            return True
+    return False
+
 def main():
-    print("📰 بدء بوت الأخبار العربية (مصدر RSS)...")
+    print("📰 بدء بوت الأخبار العربية (مصدر Investing.com)...")
     cache = load_cache()
     new_articles_sent = 0
 
     try:
-        # جلب الأخبار من موجز RSS
-        feed = feedparser.parse(RSS_FEED_URL)
-        
+        response = session.get(RSS_FEED_URL, timeout=15)
+        if response.status_code != 200:
+            print(f"❌ فشل الاتصال. كود الحالة: {response.status_code}")
+            return
+
+        feed = feedparser.parse(response.content)
         if not feed.entries:
-            print("❌ فشل جلب الأخبار من الموجز. قد يكون الموقع تحت الصيانة.")
+            print("⚠️ لم يتم العثور على أخبار في الموجز.")
             return
 
         print(f"✅ تم جلب {len(feed.entries)} خبراً. جاري الفحص...")
 
-        # نأخذ آخر 10 أخبار فقط لتجنب الإغراق
-        for entry in feed.entries[:10]:
+        for entry in feed.entries[:20]: # نأخذ 20 خبراً لفلترتها
             title = entry.get("title", "").strip()
             link = entry.get("link", "").strip()
-            # استخراج المصدر
-            source = "Cointelegraph Arabic"
+            source = "Investing.com"
 
             if not title or not link:
+                continue
+
+            # فلترة الأخبار: فقط التي تحتوي على كلمات مفتاحية للكريبتو
+            if not is_crypto_news(title):
                 continue
 
             if link not in cache:
@@ -86,12 +105,12 @@ def main():
 
         if new_articles_sent > 0:
             save_cache(cache)
-            print(f"✅ تم إرسال {new_articles_sent} أخبار جديدة.")
+            print(f"🎉 تم إرسال {new_articles_sent} أخبار جديدة.")
         else:
-            print("ℹ️ لا توجد أخبار جديدة (تم إرسالها سابقاً).")
+            print("ℹ️ لا توجد أخبار كريبتو جديدة (تم إرسالها سابقاً أو لا توجد حالياً).")
 
     except Exception as e:
-        print(f"خطأ عام: {e}")
+        print(f"❌ خطأ عام: {e}")
 
 if __name__ == "__main__":
     main()
