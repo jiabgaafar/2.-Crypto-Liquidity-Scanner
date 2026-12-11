@@ -2,6 +2,7 @@ import os
 import json
 import time
 import requests
+import feedparser
 from datetime import datetime
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
@@ -9,10 +10,11 @@ RAW_CHAT_IDS = os.getenv("CHAT_ID", "").strip()
 CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
 CACHE_FILE = "arabic_news_cache.json"
 
-NEWS_API_URL = "https://cryptocurrency.cv/api/news"
+# 🔴 المصدر الجديد: أخبار Cointelegraph باللغة العربية عبر RSS
+RSS_FEED_URL = "https://ar.cointelegraph.com/rss"
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 ArabicCryptoNewsBot/1.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 ArabicCryptoNewsBot/2.0"})
 
 def load_cache():
     if os.path.exists(CACHE_FILE):
@@ -46,60 +48,50 @@ def send_telegram(message):
         time.sleep(1.5)
     return success
 
-def fetch_news_with_retry(retries=3):
-    """محاولة جلب الأخبار 3 مرات في حالة فشل السيرفر"""
-    params = {"lang": "ar", "limit": 10}
-    for attempt in range(retries):
-        try:
-            res = session.get(NEWS_API_URL, params=params, timeout=20)
-            if res.status_code == 200:
-                return res.json().get("articles", [])
-            else:
-                print(f"⚠️ محاولة {attempt + 1} فشلت. كود الحالة: {res.status_code}. جاري إعادة المحاولة بعد 5 ثوانٍ...")
-                time.sleep(5)
-        except Exception as e:
-            print(f"⚠️ خطأ في الاتصال: {e}. جاري إعادة المحاولة...")
-            time.sleep(5)
-    return []
-
 def main():
-    print("📰 بدء بوت الأخبار العربية...")
+    print("📰 بدء بوت الأخبار العربية (مصدر RSS)...")
     cache = load_cache()
     new_articles_sent = 0
 
-    # جلب الأخبار باستخدام دالة إعادة المحاولة
-    articles = fetch_news_with_retry()
+    try:
+        # جلب الأخبار من موجز RSS
+        feed = feedparser.parse(RSS_FEED_URL)
+        
+        if not feed.entries:
+            print("❌ فشل جلب الأخبار من الموجز. قد يكون الموقع تحت الصيانة.")
+            return
 
-    if not articles:
-        print("❌ فشل جلب الأخبار من السيرفر بعد 3 محاولات. يبدو أن المنصة تحت الصيانة.")
-        return
+        print(f"✅ تم جلب {len(feed.entries)} خبراً. جاري الفحص...")
 
-    print(f"✅ تم جلب {len(articles)} خبراً. جاري الفحص...")
+        # نأخذ آخر 10 أخبار فقط لتجنب الإغراق
+        for entry in feed.entries[:10]:
+            title = entry.get("title", "").strip()
+            link = entry.get("link", "").strip()
+            # استخراج المصدر
+            source = "Cointelegraph Arabic"
 
-    for article in articles:
-        title = article.get("title", "").strip()
-        link = article.get("link", "").strip()
-        source = article.get("source", "مصدر غير معروف")
+            if not title or not link:
+                continue
 
-        if not title or not link:
-            continue
+            if link not in cache:
+                msg = (
+                    f"📰 <b>{title}</b>\n\n"
+                    f"📌 المصدر: {source}\n"
+                    f"🔗 <a href='{link}'>اقرأ الخبر كاملاً</a>"
+                )
+                if send_telegram(msg):
+                    cache[link] = datetime.utcnow().isoformat()
+                    new_articles_sent += 1
+                    time.sleep(2)
 
-        if link not in cache:
-            msg = (
-                f"📰 <b>{title}</b>\n\n"
-                f"📌 المصدر: {source}\n"
-                f"🔗 <a href='{link}'>اقرأ الخبر كاملاً</a>"
-            )
-            if send_telegram(msg):
-                cache[link] = datetime.utcnow().isoformat()
-                new_articles_sent += 1
-                time.sleep(2)
+        if new_articles_sent > 0:
+            save_cache(cache)
+            print(f"✅ تم إرسال {new_articles_sent} أخبار جديدة.")
+        else:
+            print("ℹ️ لا توجد أخبار جديدة (تم إرسالها سابقاً).")
 
-    if new_articles_sent > 0:
-        save_cache(cache)
-        print(f"✅ تم إرسال {new_articles_sent} أخبار جديدة.")
-    else:
-        print("ℹ️ لا توجد أخبار جديدة (تم إرسالها سابقاً).")
+    except Exception as e:
+        print(f"خطأ عام: {e}")
 
 if __name__ == "__main__":
     main()
