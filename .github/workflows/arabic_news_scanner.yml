@@ -1,0 +1,39 @@
+name: Arabic Crypto News Bot
+
+on:
+  schedule:
+    - cron: '*/30 * * * *' # يعمل كل 30 دقيقة
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.10"
+
+      - name: Install dependencies
+        run: pip install requests
+
+      - name: Run Arabic News Scanner
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+        run: python arabic_news_scanner.py
+
+      # حفظ الذاكرة لمنع تكرار الأخبار
+      - name: Commit and Push Cache
+        run: |
+          git config --global user.name "GitHub Actions Bot"
+          git config --global user.email "actions@github.com"
+          git add arabic_news_cache.json
+          git commit -m "Update Arabic news cache [skip ci]" || echo "No changes to commit"
+          git push
