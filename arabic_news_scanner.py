@@ -11,7 +11,6 @@ RAW_CHAT_IDS = os.getenv("CHAT_ID", "").strip()
 CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
 CACHE_FILE = "arabic_news_cache.json"
 
-# 🔴 المصدر: Cointelegraph (إنجليزي)
 RSS_FEED_URL = "https://cointelegraph.com/rss"
 
 session = requests.Session()
@@ -68,6 +67,7 @@ def main():
 
         print(f"✅ تم جلب {len(feed.entries)} خبراً. جاري الفحص...")
 
+        # نأخذ 10 أخبار كحد أقصى
         for entry in feed.entries[:10]:
             title_en = entry.get("title", "").strip()
             link = entry.get("link", "").strip()
@@ -76,7 +76,8 @@ def main():
                 continue
 
             try:
-                # ترجمة العنوان إلى العربية
+                # 🔴 إضافة تأخير لتجنب حظر جوجل
+                time.sleep(1.5) 
                 title_ar = translator.translate(title_en)
             except Exception as e:
                 print(f"⚠️ فشل ترجمة خبر: {e}")
@@ -90,7 +91,7 @@ def main():
             if send_telegram(msg):
                 cache[link] = datetime.utcnow().isoformat()
                 new_articles_sent += 1
-                time.sleep(2)
+                time.sleep(2) # تأخير بين الرسائل
 
         if new_articles_sent > 0:
             save_cache(cache)
