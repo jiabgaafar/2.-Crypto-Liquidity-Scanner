@@ -4,23 +4,18 @@ import time
 import requests
 import feedparser
 from datetime import datetime
+from deep_translator import GoogleTranslator
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 RAW_CHAT_IDS = os.getenv("CHAT_ID", "").strip()
 CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
 CACHE_FILE = "arabic_news_cache.json"
 
-# 🔴 المصدر الجديد: Investing.com (أخبار مالية عامة)
-RSS_FEED_URL = "https://www.investing.com/rss/news_301.rss"
-
-# 🔴 الكلمات المفتاحية لفلترة أخبار الكريبتو
-CRYPTO_KEYWORDS = [
-    "بيتكوين", "إيثيريوم", "عملة رقمية", "عملات رقمية", "كريبتو", "بلوكشين", 
-    "bitcoin", "ethereum", "crypto", "blockchain", "binance", "coinbase"
-]
+# 🔴 المصدر: Cointelegraph (إنجليزي)
+RSS_FEED_URL = "https://cointelegraph.com/rss"
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 ArabicCryptoNewsBot/3.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 CryptoNewsBot/4.0"})
 
 def load_cache():
     if os.path.exists(CACHE_FILE):
@@ -54,18 +49,11 @@ def send_telegram(message):
         time.sleep(1.5)
     return success
 
-def is_crypto_news(title):
-    """التحقق مما إذا كان العنوان يحتوي على كلمات مفتاحية للكريبتو"""
-    title_lower = title.lower()
-    for kw in CRYPTO_KEYWORDS:
-        if kw in title_lower:
-            return True
-    return False
-
 def main():
-    print("📰 بدء بوت الأخبار العربية (مصدر Investing.com)...")
+    print("📰 بدء بوت الأخبار (مصدر Cointelegraph + ترجمة)...")
     cache = load_cache()
     new_articles_sent = 0
+    translator = GoogleTranslator(source='auto', target='ar')
 
     try:
         response = session.get(RSS_FEED_URL, timeout=15)
@@ -75,39 +63,40 @@ def main():
 
         feed = feedparser.parse(response.content)
         if not feed.entries:
-            print("⚠️ لم يتم العثور على أخبار في الموجز.")
+            print("⚠️ لم يتم العثور على أخبار.")
             return
 
         print(f"✅ تم جلب {len(feed.entries)} خبراً. جاري الفحص...")
 
-        for entry in feed.entries[:20]: # نأخذ 20 خبراً لفلترتها
-            title = entry.get("title", "").strip()
+        for entry in feed.entries[:10]:
+            title_en = entry.get("title", "").strip()
             link = entry.get("link", "").strip()
-            source = "Investing.com"
 
-            if not title or not link:
+            if not title_en or not link or link in cache:
                 continue
 
-            # فلترة الأخبار: فقط التي تحتوي على كلمات مفتاحية للكريبتو
-            if not is_crypto_news(title):
-                continue
+            try:
+                # ترجمة العنوان إلى العربية
+                title_ar = translator.translate(title_en)
+            except Exception as e:
+                print(f"⚠️ فشل ترجمة خبر: {e}")
+                title_ar = title_en # في حال فشل الترجمة، نرسل العنوان الأصلي
 
-            if link not in cache:
-                msg = (
-                    f"📰 <b>{title}</b>\n\n"
-                    f"📌 المصدر: {source}\n"
-                    f"🔗 <a href='{link}'>اقرأ الخبر كاملاً</a>"
-                )
-                if send_telegram(msg):
-                    cache[link] = datetime.utcnow().isoformat()
-                    new_articles_sent += 1
-                    time.sleep(2)
+            msg = (
+                f"📰 <b>{title_ar}</b>\n\n"
+                f"📌 المصدر: Cointelegraph\n"
+                f"🔗 <a href='{link}'>اقرأ الخبر كاملاً (بالإنجليزية)</a>"
+            )
+            if send_telegram(msg):
+                cache[link] = datetime.utcnow().isoformat()
+                new_articles_sent += 1
+                time.sleep(2)
 
         if new_articles_sent > 0:
             save_cache(cache)
-            print(f"🎉 تم إرسال {new_articles_sent} أخبار جديدة.")
+            print(f"🎉 تم إرسال {new_articles_sent} أخبار مترجمة.")
         else:
-            print("ℹ️ لا توجد أخبار كريبتو جديدة (تم إرسالها سابقاً أو لا توجد حالياً).")
+            print("ℹ️ لا توجد أخبار جديدة.")
 
     except Exception as e:
         print(f"❌ خطأ عام: {e}")
