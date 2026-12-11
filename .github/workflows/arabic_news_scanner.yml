@@ -3,7 +3,7 @@ name: Arabic Crypto News Bot
 on:
   schedule:
     - cron: '*/30 * * * *' # يعمل كل 30 دقيقة
-  workflow_dispatch:
+  workflow_dispatch:      # يسمح بالتشغيل اليدوي
 
 permissions:
   contents: write
@@ -13,10 +13,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v4
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v5
         with:
           python-version: "3.10"
 
@@ -29,11 +29,17 @@ jobs:
           CHAT_ID: ${{ secrets.CHAT_ID }}
         run: python arabic_news_scanner.py
 
-      # حفظ الذاكرة لمنع تكرار الأخبار
+      # 🔴 خطوة حفظ الذاكرة (محمية ضد الأخطاء)
       - name: Commit and Push Cache
         run: |
           git config --global user.name "GitHub Actions Bot"
           git config --global user.email "actions@github.com"
-          git add arabic_news_cache.json
-          git commit -m "Update Arabic news cache [skip ci]" || echo "No changes to commit"
-          git push
+          
+          # التحقق: هل ملف الذاكرة موجود؟
+          if [ -f "arabic_news_cache.json" ]; then
+            git add arabic_news_cache.json
+            git commit -m "Update Arabic news cache [skip ci]" || echo "No changes to commit"
+            git push
+          else
+            echo "ℹ️ لا يوجد ملف ذاكرة جديد لحفظه (لم يتم إرسال أخبار جديدة)."
+          fi
