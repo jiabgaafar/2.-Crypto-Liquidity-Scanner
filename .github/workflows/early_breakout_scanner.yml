@@ -1,0 +1,45 @@
+name: Early Breakout Scanner
+
+on:
+  schedule:
+    # يعمل كل 5 دقائق (الحد الأدنى لـ GitHub Actions المجاني)
+    # ملاحظة: التنبيهات على 1m ستصل متأخرة حتى 5 دقائق بسبب هذا القيد
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Install dependencies
+        run: pip install requests
+
+      - name: Run Early Breakout Scanner
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+        run: python early_breakout_scanner.py
+
+      # 🔴 حفظ الذاكرة (يمنع تكرار التنبيهات)
+      - name: Commit and Push Cache
+        run: |
+          git config --global user.name "GitHub Actions Bot"
+          git config --global user.email "actions@github.com"
+          if [ -f "early_breakout_cache.json" ]; then
+            git add early_breakout_cache.json
+            git commit -m "Update early breakout cache [skip ci]" || echo "No changes to commit"
+            git push
+          else
+            echo "ℹ️ لا يوجد ملف ذاكرة جديد لحفظه."
+          fi
